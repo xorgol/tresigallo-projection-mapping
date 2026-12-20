@@ -25,6 +25,10 @@ const ICON_SYMBOL = Object.freeze({
     music_box: "❄️",
     winter_wind: "🌬️",
     choir_pad: "👼",
+    orb: "◉",
+    diamond: "◆",
+    wave: "〰",
+    sunburst: "✺",
 });
 
 const dom = {
@@ -107,17 +111,51 @@ const dom = {
     videoYawSlider: document.getElementById("videoYawSlider"),
     videoYawVal: document.getElementById("videoYawVal"),
     videoOverlayChk: document.getElementById("videoOverlayChk"),
+    selNameInput: document.getElementById("selNameInput"),
+    selColorInput: document.getElementById("selColorInput"),
+    selIconSelect: document.getElementById("selIconSelect"),
+    selUploadIconBtn: document.getElementById("selUploadIconBtn"),
+    selIconFileInput: document.getElementById("selIconFileInput"),
+    selClearIconBtn: document.getElementById("selClearIconBtn"),
+    selIconStatus: document.getElementById("selIconStatus"),
+    selStemSelect: document.getElementById("selStemSelect"),
+    selUploadStemBtn: document.getElementById("selUploadStemBtn"),
+    selStemFileInput: document.getElementById("selStemFileInput"),
+    selStemStatus: document.getElementById("selStemStatus"),
+    selRemoveObjBtn: document.getElementById("selRemoveObjBtn"),
+    stemPackSelect: document.getElementById("stemPackSelect"),
+    loadPackBtn: document.getElementById("loadPackBtn"),
+    addObjectBtn: document.getElementById("addObjectBtn"),
+    launchSoundscapeBiduleBtn: document.getElementById("launchSoundscapeBiduleBtn"),
+    soundscapeBiduleStatus: document.getElementById("soundscapeBiduleStatus"),
+    soundbedsGrid: document.getElementById("soundbedsGrid"),
+    masterPlayAllBtn: document.getElementById("masterPlayAllBtn"),
+    masterRestartAllBtn: document.getElementById("masterRestartAllBtn"),
+    masterStopAllBtn: document.getElementById("masterStopAllBtn"),
+    themeSelect: document.getElementById("themeSelect"),
+    themeResetBtn: document.getElementById("themeResetBtn"),
+    themePrimaryInput: document.getElementById("themePrimaryInput"),
+    themeSecondaryInput: document.getElementById("themeSecondaryInput"),
+    themeBgInput: document.getElementById("themeBgInput"),
+    snowLabel: document.getElementById("snowLabel"),
+    auroraLabel: document.getElementById("auroraLabel"),
 };
 
 let client = null;
 let selectedId = "sleigh_bells";
 let draggingPointerId = null;
 let presetsRendered = false;
-let cardsRendered = false;
+let themesRendered = false;
+let iconsRendered = false;
+let lastObjectsKey = "";
+let lastBedsKey = "";
 let oscFieldsSynced = false;
 let videoFieldsSynced = false;
 let isSeekingVideo = false;
+let audioLibrary = { stems: [], beds: [], icons: [], packs: [] };
 const cardElements = new Map();
+const bedCardElements = new Map();
+const customIconImages = new Map();
 
 // Gamepad & Keyboard reticle state
 let reticleAz = 0.0;
@@ -128,16 +166,18 @@ const heldKeys = new Set();
 
 class LocalSpatialAudioPreview {
     /**
-     * Web Audio API HRTF 3D spatial preview playing the 6 looping Christmas WAV stems.
+     * Web Audio API HRTF 3D spatial preview playing mono stems (hot-reloadable)
+     * plus stereo/downmixed soundbeds.
      */
     constructor() {
         this.ctx = null;
         this.nodes = new Map();
+        this.bedNodes = new Map();
         this.enabled = false;
         this.loading = false;
     }
 
-    async toggle(objects) {
+    async toggle(objects, soundbeds = []) {
         if (this.loading) {
             return;
         }
@@ -155,11 +195,12 @@ class LocalSpatialAudioPreview {
             this.enabled = true;
             dom.audioPreviewBtn.textContent = "3D Audio Preview: ON";
             dom.audioPreviewBtn.classList.add("active");
+            this.updatePositions(objects, soundbeds);
             return;
         }
 
         this.loading = true;
-        dom.audioPreviewBtn.textContent = "Loading 6 WAV Stems…";
+        dom.audioPreviewBtn.textContent = "Loading Audio Stems…";
 
         try {
             const AudioCtx = window.AudioContext || window.webkitAudioContext;
@@ -176,12 +217,18 @@ class LocalSpatialAudioPreview {
                 this.ctx.listener.upZ.value = 0;
             }
 
-            await Promise.all(objects.map((obj) => this._loadStem(obj)));
             this.enabled = true;
-            this.updatePositions(objects);
+            await Promise.all(objects.map((obj) => this._loadStem(obj)));
+            for (const bed of soundbeds) {
+                if (bed.preview_url) {
+                    this._loadBed(bed).catch(() => {});
+                }
+            }
+            this.updatePositions(objects, soundbeds);
             dom.audioPreviewBtn.textContent = "3D Audio Preview: ON";
             dom.audioPreviewBtn.classList.add("active");
         } catch (err) {
+            this.enabled = false;
             dom.audioPreviewBtn.textContent = `Audio Error (${err.message})`;
         } finally {
             this.loading = false;
@@ -189,42 +236,118 @@ class LocalSpatialAudioPreview {
     }
 
     async _loadStem(obj) {
-        const resp = await fetch(`/audio/${obj.audio_file}`);
-        const arrayBuf = await resp.arrayBuffer();
-        const audioBuf = await this.ctx.decodeAudioData(arrayBuf);
+        const url = obj.audio_url || (obj.audio_file ? `/audio/${obj.audio_file}` : "");
+        const prev = this.nodes.get(obj.id);
+        if (!url) {
+            if (prev) {
+                try { prev.source.stop(); } catch (_) {}
+                this.nodes.delete(obj.id);
+            }
+            return;
+        }
 
-        const source = this.ctx.createBufferSource();
-        source.buffer = audioBuf;
-        source.loop = true;
+        const version = obj.audio_version || 1;
+        this.nodes.set(obj.id, { ...(prev || {}), loadingVersion: version, url });
 
-        const gainNode = this.ctx.createGain();
-        const panner = this.ctx.createPanner();
-        panner.panningModel = "HRTF";
-        panner.distanceModel = "inverse";
-        panner.refDistance = 1.0;
+        try {
+            const resp = await fetch(`${url}?v=${version}`);
+            const arrayBuf = await resp.arrayBuffer();
+            const audioBuf = await this.ctx.decodeAudioData(arrayBuf);
 
-        source.connect(gainNode);
-        gainNode.connect(panner);
-        panner.connect(this.ctx.destination);
-        source.start(0);
+            // Bail if a newer version superseded this fetch.
+            const cur = this.nodes.get(obj.id);
+            if (!cur || cur.loadingVersion !== version) {
+                return;
+            }
+            if (cur.source) {
+                try { cur.source.stop(); } catch (_) {}
+            }
 
-        this.nodes.set(obj.id, { gainNode, panner });
+            const source = this.ctx.createBufferSource();
+            source.buffer = audioBuf;
+            source.loop = true;
+
+            const gainNode = cur.gainNode || this.ctx.createGain();
+            const panner = cur.panner || this.ctx.createPanner();
+            if (!cur.panner) {
+                panner.panningModel = "HRTF";
+                panner.distanceModel = "inverse";
+                panner.refDistance = 1.0;
+                gainNode.connect(panner);
+                panner.connect(this.ctx.destination);
+            }
+            source.connect(gainNode);
+            source.start(0);
+
+            this.nodes.set(obj.id, { source, gainNode, panner, version, loadingVersion: version, url });
+        } catch (_) {
+            // Keep UI responsive if a stem fails to decode.
+        }
     }
 
-    updatePositions(objects) {
+    async _loadBed(bed) {
+        const url = bed.preview_url || "";
+        const version = bed.audio_version || 1;
+        const prev = this.bedNodes.get(bed.id);
+        if (!url) {
+            if (prev && prev.source) {
+                try { prev.source.stop(); } catch (_) {}
+            }
+            this.bedNodes.delete(bed.id);
+            return;
+        }
+
+        this.bedNodes.set(bed.id, { ...(prev || {}), loadingVersion: version, url });
+        try {
+            const resp = await fetch(`${url}?v=${version}`);
+            const arrayBuf = await resp.arrayBuffer();
+            const audioBuf = await this.ctx.decodeAudioData(arrayBuf);
+
+            const cur = this.bedNodes.get(bed.id);
+            if (!cur || cur.loadingVersion !== version) {
+                return;
+            }
+            if (cur.source) {
+                try { cur.source.stop(); } catch (_) {}
+            }
+            const gainNode = cur.gainNode || this.ctx.createGain();
+            if (!cur.gainNode) {
+                gainNode.connect(this.ctx.destination);
+            }
+            const source = this.ctx.createBufferSource();
+            source.buffer = audioBuf;
+            source.loop = Boolean(bed.loop);
+            source.connect(gainNode);
+            source.start(0);
+            this.bedNodes.set(bed.id, { source, gainNode, version, loadingVersion: version, url });
+        } catch (_) {
+            // Ignore transient fetch/decode errors
+        }
+    }
+
+    updatePositions(objects, soundbeds = []) {
         if (!this.ctx || !this.enabled) {
             return;
         }
         const now = this.ctx.currentTime;
+        const activeIds = new Set();
+
         for (const obj of objects) {
+            activeIds.add(obj.id);
             const entry = this.nodes.get(obj.id);
-            if (!entry) {
+            const ver = obj.audio_version || 1;
+            const url = obj.audio_url || (obj.audio_file ? `/audio/${obj.audio_file}` : "");
+            if ((!entry || (entry.loadingVersion !== ver && entry.version !== ver) || entry.url !== url) && url) {
+                this._loadStem(obj);
                 continue;
             }
+            if (!entry || !entry.panner || !entry.gainNode) {
+                continue;
+            }
+
             const az = obj.azimuth * DEG_TO_RAD;
             const el = obj.elevation * DEG_TO_RAD;
             const cosEl = Math.cos(el);
-            // IEM +az = Left -> Web Audio -X = Left, -Z = Front, +Y = Up.
             const x = -cosEl * Math.sin(az);
             const y = Math.sin(el);
             const z = -cosEl * Math.cos(az);
@@ -239,6 +362,42 @@ class LocalSpatialAudioPreview {
 
             const linGain = obj.muted ? 0.0 : Math.pow(10.0, obj.gain_db / 20.0) * 0.45;
             entry.gainNode.gain.setTargetAtTime(linGain, now, 0.03);
+        }
+
+        // Clean up removed objects.
+        for (const [oid, entry] of this.nodes.entries()) {
+            if (!activeIds.has(oid)) {
+                if (entry.source) {
+                    try { entry.source.stop(); } catch (_) {}
+                }
+                this.nodes.delete(oid);
+            }
+        }
+
+        // Sync stereo preview soundbeds.
+        for (const bed of soundbeds) {
+            const ver = bed.audio_version || 1;
+            const url = bed.preview_url || "";
+            const entry = this.bedNodes.get(bed.id);
+            if (!url) {
+                if (entry && entry.source) {
+                    try { entry.source.stop(); } catch (_) {}
+                    this.bedNodes.delete(bed.id);
+                }
+                continue;
+            }
+            if (!entry || (entry.loadingVersion !== ver && entry.version !== ver) || entry.url !== url) {
+                this._loadBed(bed);
+                continue;
+            }
+            if (entry.source) {
+                entry.source.loop = Boolean(bed.loop);
+            }
+            if (entry.gainNode) {
+                const active = Boolean(bed.playing) && !bed.muted;
+                const lin = active ? Math.pow(10.0, bed.gain_db / 20.0) * 0.45 : 0.0;
+                entry.gainNode.gain.setTargetAtTime(lin, now, 0.04);
+            }
         }
     }
 }
@@ -404,9 +563,19 @@ function drawRadar(state) {
             ctx.stroke();
         }
 
-        ctx.fillStyle = "#080b14";
-        ctx.font = "bold 12px -apple-system, sans-serif";
-        ctx.fillText(String(obj.channel), pt.x, pt.y + 0.5);
+        const customImg = obj.custom_icon_url ? getOrLoadIconImage(obj.custom_icon_url) : null;
+        if (customImg && customImg.complete && customImg.naturalWidth > 0) {
+            ctx.save();
+            ctx.beginPath();
+            ctx.arc(pt.x, pt.y, radius - 2, 0, Math.PI * 2);
+            ctx.clip();
+            ctx.drawImage(customImg, pt.x - radius + 2, pt.y - radius + 2, (radius - 2) * 2, (radius - 2) * 2);
+            ctx.restore();
+        } else {
+            ctx.fillStyle = "#080b14";
+            ctx.font = "bold 12px -apple-system, sans-serif";
+            ctx.fillText(String(obj.channel), pt.x, pt.y + 0.5);
+        }
 
         ctx.fillStyle = "#e6eef8";
         ctx.font = "600 10px -apple-system, sans-serif";
@@ -416,13 +585,51 @@ function drawRadar(state) {
 }
 
 
+function getOrLoadIconImage(url) {
+    if (!url) {
+        return null;
+    }
+    let img = customIconImages.get(url);
+    if (!img) {
+        img = new Image();
+        img.src = url;
+        customIconImages.set(url, img);
+    }
+    return img;
+}
+
+
 function syncUiFromState(state) {
     drawRadar(state);
-    audioPreview.updatePositions(state.objects || []);
+    audioPreview.updatePositions(state.objects || [], state.soundbeds || []);
 
     const objects = state.objects || [];
     if (!objects.some((o) => o.id === selectedId) && objects.length > 0) {
         selectedId = objects[0].id;
+    }
+
+    // Populate theme dropdown once
+    if (!themesRendered && state.themes) {
+        themesRendered = true;
+        dom.themeSelect.innerHTML = "";
+        for (const t of state.themes) {
+            const opt = document.createElement("option");
+            opt.value = t.id;
+            opt.textContent = t.label;
+            dom.themeSelect.appendChild(opt);
+        }
+    }
+
+    // Populate procedural icon dropdown once
+    if (!iconsRendered && state.icons) {
+        iconsRendered = true;
+        dom.selIconSelect.innerHTML = "";
+        for (const ic of state.icons) {
+            const opt = document.createElement("option");
+            opt.value = ic.id;
+            opt.textContent = `${ICON_SYMBOL[ic.id] || "•"} ${ic.label}`;
+            dom.selIconSelect.appendChild(opt);
+        }
     }
 
     // Render presets once
@@ -440,9 +647,11 @@ function syncUiFromState(state) {
         }
     }
 
-    // Create sound object cards once, then update values in-place to preserve click targets at 60 Hz.
-    if (!cardsRendered && objects.length > 0) {
-        cardsRendered = true;
+    // Rebuild object cards only when the set of object IDs changes.
+    const objectsKey = objects.map((o) => `${o.id}:${o.name}:${o.kind}:${o.color}`).join("|");
+    if (objectsKey !== lastObjectsKey && objects.length > 0) {
+        lastObjectsKey = objectsKey;
+        cardElements.clear();
         dom.objectsGrid.innerHTML = "";
         for (const obj of objects) {
             const card = document.createElement("div");
@@ -451,10 +660,11 @@ function syncUiFromState(state) {
                 <div class="obj-head">
                     <span class="obj-title">
                         <span class="swatch" style="background:${obj.color}"></span>
-                        ${ICON_SYMBOL[obj.kind] || "•"} Ch${obj.channel}: ${obj.name}
+                        <span class="obj-label">${ICON_SYMBOL[obj.kind] || "•"} Ch${obj.channel}: ${obj.name}</span>
                     </span>
                 </div>
                 <div class="obj-coords"></div>
+                <div class="obj-stem mono" style="color:var(--muted); margin-bottom:6px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;"></div>
                 <div class="obj-actions">
                     <button class="mini-btn" data-act="mute">Mute</button>
                     <button class="mini-btn" data-act="solo">Solo</button>
@@ -486,6 +696,7 @@ function syncUiFromState(state) {
             cardElements.set(obj.id, {
                 card,
                 coords: card.querySelector(".obj-coords"),
+                stem: card.querySelector(".obj-stem"),
                 muteBtn: card.querySelector('[data-act="mute"]'),
                 orbitBtn: card.querySelector('[data-act="orbit"]'),
             });
@@ -499,15 +710,37 @@ function syncUiFromState(state) {
         }
         refs.card.className = `obj-card${obj.id === selectedId ? " selected" : ""}${obj.muted ? " muted" : ""}`;
         refs.coords.textContent = `Az ${obj.azimuth.toFixed(1)}° | El ${obj.elevation.toFixed(1)}° | ${obj.gain_db.toFixed(1)} dB`;
+        refs.stem.textContent = obj.audio_file || "(no stem assigned)";
         refs.muteBtn.className = `mini-btn ${obj.muted ? "mute-on" : ""}`;
         refs.muteBtn.textContent = obj.muted ? "MUTED" : "Mute";
         refs.orbitBtn.className = `mini-btn ${obj.auto_orbit ? "on" : ""}`;
     }
 
-    // Update selected object sliders when not actively dragging slider
+    dom.addObjectBtn.disabled = objects.length >= 8;
+    dom.selRemoveObjBtn.disabled = objects.length <= 1;
+
+    if (state.soundscape_bidule?.name) {
+        dom.soundscapeBiduleStatus.textContent = `Live Bidule: ${state.soundscape_bidule.name} (${state.soundscape_bidule.launched ? "launched" : "generated"})`;
+    }
+
+    // Update selected object sliders & appearance editors when not actively editing
     const sel = objects.find((o) => o.id === selectedId);
     if (sel) {
         dom.selectedTitle.textContent = `Ch ${sel.channel}: ${sel.name} (Az ${sel.azimuth.toFixed(1)}°, El ${sel.elevation.toFixed(1)}°)`;
+        if (document.activeElement !== dom.selNameInput) {
+            dom.selNameInput.value = sel.name;
+        }
+        if (document.activeElement !== dom.selColorInput) {
+            dom.selColorInput.value = sel.color || "#ffd166";
+        }
+        if (document.activeElement !== dom.selIconSelect) {
+            dom.selIconSelect.value = sel.kind || "orb";
+        }
+        if (document.activeElement !== dom.selStemSelect && sel.audio_path) {
+            dom.selStemSelect.value = sel.audio_path;
+        }
+        dom.selIconStatus.textContent = sel.custom_icon_url ? `Custom: ${sel.custom_icon_url.split("/").pop()}` : "Using procedural emblem";
+
         if (document.activeElement !== dom.selElSlider) {
             dom.selElSlider.value = sel.elevation;
         }
@@ -528,8 +761,29 @@ function syncUiFromState(state) {
         dom.selOrbitBtn.classList.toggle("active", sel.auto_orbit);
     }
 
-    // Update scene controls
+    // Update soundbeds UI
+    syncSoundbedsUi(state.soundbeds || []);
+
+    // Update scene & theme controls
     const sc = state.scene;
+    if (document.activeElement !== dom.themeSelect && sc.theme) {
+        dom.themeSelect.value = sc.theme;
+    }
+    if (document.activeElement !== dom.themePrimaryInput && sc.theme_primary_color) {
+        dom.themePrimaryInput.value = sc.theme_primary_color;
+    }
+    if (document.activeElement !== dom.themeSecondaryInput && sc.theme_secondary_color) {
+        dom.themeSecondaryInput.value = sc.theme_secondary_color;
+    }
+    if (document.activeElement !== dom.themeBgInput && sc.theme_bg_tint) {
+        dom.themeBgInput.value = sc.theme_bg_tint;
+    }
+    const themeMeta = (state.themes || []).find((t) => t.id === sc.theme);
+    if (themeMeta) {
+        dom.snowLabel.textContent = themeMeta.particles_label;
+        dom.auroraLabel.textContent = themeMeta.atmosphere_label;
+    }
+
     if (document.activeElement !== dom.snowSlider) {
         dom.snowSlider.value = sc.snow_intensity;
     }
@@ -558,6 +812,151 @@ function syncUiFromState(state) {
 
     if (state.video) {
         syncVideoUiFromState(state.video);
+    }
+}
+
+
+function syncSoundbedsUi(soundbeds) {
+    const bedsKey = soundbeds.map((b) => b.id).join("|");
+    if (bedsKey !== lastBedsKey && soundbeds.length > 0) {
+        lastBedsKey = bedsKey;
+        bedCardElements.clear();
+        dom.soundbedsGrid.innerHTML = "";
+        for (const bed of soundbeds) {
+            const card = document.createElement("div");
+            card.className = "subcard";
+            card.innerHTML = `
+                <div style="display:flex; align-items:center; justify-content:space-between; gap:6px;">
+                    <h3 style="margin:0;">${bed.name}</h3>
+                    <span class="mono bed-badge" style="color:var(--muted);">empty</span>
+                </div>
+                <label class="field">
+                    <span>Soundbed Audio File</span>
+                    <select class="bed-select"></select>
+                </label>
+                <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                    <button class="mini-btn bed-upload-btn">Upload Soundbed</button>
+                    <input class="bed-file-input" type="file" accept="audio/*,.wav,.mp3,.ogg,.flac,.m4a,.aif,.aiff" style="display:none;" />
+                    <button class="mini-btn bed-play-btn">▶ Play</button>
+                    <button class="mini-btn bed-mute-btn">Mute</button>
+                    <button class="mini-btn bed-loop-btn">Loop</button>
+                </div>
+                <label class="slider-row">
+                    <span class="slider-label">Gain <strong class="bed-gain-val">0.0 dB</strong></span>
+                    <input class="bed-gain-slider" type="range" min="-48" max="6" step="0.5" value="0" />
+                </label>
+                <label class="slider-row">
+                    <span class="slider-label">Ambisonic Yaw Rotation <strong class="bed-yaw-val">0°</strong></span>
+                    <input class="bed-yaw-slider" type="range" min="-180" max="180" step="1" value="0" />
+                </label>
+                <div class="mono bed-status" style="color:var(--muted);"></div>
+            `;
+
+            const selectEl = card.querySelector(".bed-select");
+            const uploadBtn = card.querySelector(".bed-upload-btn");
+            const fileInput = card.querySelector(".bed-file-input");
+            const playBtn = card.querySelector(".bed-play-btn");
+            const muteBtn = card.querySelector(".bed-mute-btn");
+            const loopBtn = card.querySelector(".bed-loop-btn");
+            const gainSlider = card.querySelector(".bed-gain-slider");
+            const yawSlider = card.querySelector(".bed-yaw-slider");
+            const statusEl = card.querySelector(".bed-status");
+
+            populateBedSelect(selectEl);
+
+            selectEl.addEventListener("change", async () => {
+                if (!selectEl.value) {
+                    return;
+                }
+                statusEl.textContent = "Preparing soundbed & stereo preview…";
+                try {
+                    const resp = await fetch("/api/audio/assign_soundbed", {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({ bed_id: bed.id, path: selectEl.value }),
+                    });
+                    const res = await resp.json();
+                    statusEl.textContent = res.ok ? `Assigned ${res.filename}` : `Error: ${res.error}`;
+                } catch (err) {
+                    statusEl.textContent = `Error: ${err.message}`;
+                }
+            });
+
+            uploadBtn.addEventListener("click", () => fileInput.click());
+            fileInput.addEventListener("change", () => {
+                const file = fileInput.files && fileInput.files[0];
+                if (file) {
+                    uploadAudioFile(file, "soundbed", bed.id, statusEl);
+                }
+            });
+
+            playBtn.addEventListener("click", () => {
+                const liveBed = client?.latestState?.soundbeds?.find((b) => b.id === bed.id);
+                const next = liveBed && liveBed.playing ? "stop" : "play";
+                client?.sendCommand({ action: "soundbed_transport", id: bed.id, transport: next });
+            });
+            muteBtn.addEventListener("click", () => {
+                const liveBed = client?.latestState?.soundbeds?.find((b) => b.id === bed.id);
+                if (liveBed) {
+                    client?.sendCommand({ action: "update_soundbed", id: bed.id, muted: !liveBed.muted });
+                }
+            });
+            loopBtn.addEventListener("click", () => {
+                const liveBed = client?.latestState?.soundbeds?.find((b) => b.id === bed.id);
+                if (liveBed) {
+                    client?.sendCommand({ action: "update_soundbed", id: bed.id, loop: !liveBed.loop });
+                }
+            });
+            gainSlider.addEventListener("input", () => {
+                client?.sendCommand({ action: "update_soundbed", id: bed.id, gain_db: parseFloat(gainSlider.value) });
+            });
+            yawSlider.addEventListener("input", () => {
+                client?.sendCommand({ action: "update_soundbed", id: bed.id, yaw_deg: parseFloat(yawSlider.value) });
+            });
+
+            dom.soundbedsGrid.appendChild(card);
+            bedCardElements.set(bed.id, {
+                badge: card.querySelector(".bed-badge"),
+                selectEl,
+                playBtn,
+                muteBtn,
+                loopBtn,
+                gainSlider,
+                gainVal: card.querySelector(".bed-gain-val"),
+                yawSlider,
+                yawVal: card.querySelector(".bed-yaw-val"),
+                statusEl,
+            });
+        }
+    }
+
+    for (const bed of soundbeds) {
+        const refs = bedCardElements.get(bed.id);
+        if (!refs) {
+            continue;
+        }
+        if (bed.channels > 0) {
+            const ord = bed.ambisonic_order > 0 ? `${bed.ambisonic_order}OA` : `${bed.channels}ch`;
+            refs.badge.textContent = `${ord} • ${formatDuration(bed.duration_sec)}`;
+        } else {
+            refs.badge.textContent = "empty";
+        }
+        if (document.activeElement !== refs.selectEl && bed.audio_path) {
+            refs.selectEl.value = bed.audio_path;
+        }
+        refs.playBtn.classList.toggle("on", Boolean(bed.playing));
+        refs.playBtn.textContent = bed.playing ? "⏹ Stop" : "▶ Play";
+        refs.muteBtn.classList.toggle("mute-on", Boolean(bed.muted));
+        refs.muteBtn.textContent = bed.muted ? "MUTED" : "Mute";
+        refs.loopBtn.classList.toggle("on", Boolean(bed.loop));
+        if (document.activeElement !== refs.gainSlider) {
+            refs.gainSlider.value = bed.gain_db;
+        }
+        refs.gainVal.textContent = `${bed.gain_db.toFixed(1)} dB`;
+        if (document.activeElement !== refs.yawSlider) {
+            refs.yawSlider.value = bed.yaw_deg;
+        }
+        refs.yawVal.textContent = `${Math.round(bed.yaw_deg)}°`;
     }
 }
 
@@ -717,7 +1116,7 @@ function setupRadarPointerHandlers() {
 function setupControlHandlers() {
     dom.audioPreviewBtn.addEventListener("click", () => {
         if (client && client.latestState) {
-            audioPreview.toggle(client.latestState.objects || []);
+            audioPreview.toggle(client.latestState.objects || [], client.latestState.soundbeds || []);
         }
     });
 
@@ -1583,17 +1982,242 @@ function setupVideoControls() {
 }
 
 
+function populateBedSelect(selectEl) {
+    const prev = selectEl.value;
+    selectEl.innerHTML = '<option value="">— Select soundbed audio —</option>';
+    for (const b of audioLibrary.beds || []) {
+        const opt = document.createElement("option");
+        opt.value = b.path;
+        const ord = b.ambisonic_order > 0 ? `${b.ambisonic_order}OA` : `${b.channels}ch`;
+        opt.textContent = `[${b.folder}] ${b.label} (${ord}, ${formatDuration(b.duration_sec)})`;
+        selectEl.appendChild(opt);
+    }
+    if (prev) {
+        selectEl.value = prev;
+    }
+}
+
+
+async function refreshAudioLibrary() {
+    try {
+        const resp = await fetch("/api/audio/library");
+        audioLibrary = await resp.json();
+
+        const prevStem = dom.selStemSelect.value;
+        dom.selStemSelect.innerHTML = '<option value="">— Select mono stem WAV —</option>';
+        for (const s of audioLibrary.stems || []) {
+            const opt = document.createElement("option");
+            opt.value = s.path;
+            opt.textContent = `[${s.folder}] ${s.label} (${s.channels}ch, ${formatDuration(s.duration_sec)})`;
+            dom.selStemSelect.appendChild(opt);
+        }
+        if (prevStem) {
+            dom.selStemSelect.value = prevStem;
+        }
+
+        const prevPack = dom.stemPackSelect.value;
+        dom.stemPackSelect.innerHTML = "";
+        for (const p of audioLibrary.packs || []) {
+            const opt = document.createElement("option");
+            opt.value = p.id;
+            opt.textContent = p.label;
+            dom.stemPackSelect.appendChild(opt);
+        }
+        if (prevPack) {
+            dom.stemPackSelect.value = prevPack;
+        }
+
+        for (const refs of bedCardElements.values()) {
+            populateBedSelect(refs.selectEl);
+        }
+    } catch (err) {
+        dom.selStemStatus.textContent = `Library error: ${err.message}`;
+    }
+}
+
+
+async function uploadAudioFile(file, role, targetId, statusEl) {
+    statusEl.textContent = `Uploading & converting ${file.name}…`;
+    try {
+        const resp = await fetch("/api/audio/upload", {
+            method: "POST",
+            headers: {
+                "X-Filename": file.name,
+                "X-Audio-Role": role,
+                "X-Target-Id": targetId,
+            },
+            body: file,
+        });
+        const res = await resp.json();
+        if (!res.ok) {
+            statusEl.textContent = `Upload error: ${res.error}`;
+            return;
+        }
+        statusEl.textContent = role === "soundbed"
+            ? `Loaded soundbed: ${res.filename}`
+            : `Loaded mono stem: ${res.asset.label}`;
+        await refreshAudioLibrary();
+    } catch (err) {
+        statusEl.textContent = `Upload error: ${err.message}`;
+    }
+}
+
+
+function setupThemeStemAndSoundbedControls() {
+    dom.themeSelect.addEventListener("change", () => {
+        client?.sendCommand({ action: "update_scene", theme: dom.themeSelect.value });
+    });
+    dom.themeResetBtn.addEventListener("click", () => {
+        const meta = client?.latestState?.themes?.find((t) => t.id === dom.themeSelect.value);
+        if (!meta) {
+            return;
+        }
+        client?.sendCommand({
+            action: "update_scene",
+            theme: meta.id,
+            theme_primary_color: meta.primary_color,
+            theme_secondary_color: meta.secondary_color,
+            theme_bg_tint: meta.bg_tint,
+        });
+    });
+    dom.themePrimaryInput.addEventListener("input", () => {
+        client?.sendCommand({ action: "update_scene", theme_primary_color: dom.themePrimaryInput.value });
+    });
+    dom.themeSecondaryInput.addEventListener("input", () => {
+        client?.sendCommand({ action: "update_scene", theme_secondary_color: dom.themeSecondaryInput.value });
+    });
+    dom.themeBgInput.addEventListener("input", () => {
+        client?.sendCommand({ action: "update_scene", theme_bg_tint: dom.themeBgInput.value });
+    });
+
+    dom.selNameInput.addEventListener("change", () => {
+        client?.sendCommand({ action: "update_object", id: selectedId, name: dom.selNameInput.value.trim() });
+    });
+    dom.selColorInput.addEventListener("input", () => {
+        client?.sendCommand({ action: "update_object", id: selectedId, color: dom.selColorInput.value });
+    });
+    dom.selIconSelect.addEventListener("change", () => {
+        client?.sendCommand({ action: "update_object", id: selectedId, kind: dom.selIconSelect.value, custom_icon_url: "" });
+    });
+    dom.selUploadIconBtn.addEventListener("click", () => dom.selIconFileInput.click());
+    dom.selIconFileInput.addEventListener("change", async () => {
+        const file = dom.selIconFileInput.files && dom.selIconFileInput.files[0];
+        if (!file) {
+            return;
+        }
+        dom.selIconStatus.textContent = `Uploading ${file.name}…`;
+        try {
+            const resp = await fetch("/api/icons/upload", {
+                method: "POST",
+                headers: { "X-Filename": file.name, "X-Object-Id": selectedId },
+                body: file,
+            });
+            const res = await resp.json();
+            dom.selIconStatus.textContent = res.ok ? `Uploaded ${res.filename}` : `Error: ${res.error}`;
+        } catch (err) {
+            dom.selIconStatus.textContent = `Error: ${err.message}`;
+        }
+    });
+    dom.selClearIconBtn.addEventListener("click", () => {
+        client?.sendCommand({ action: "update_object", id: selectedId, custom_icon_url: "" });
+    });
+
+    dom.selStemSelect.addEventListener("change", async () => {
+        if (!dom.selStemSelect.value) {
+            return;
+        }
+        dom.selStemStatus.textContent = "Normalizing & assigning mono stem…";
+        try {
+            const resp = await fetch("/api/audio/assign_stem", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ object_id: selectedId, path: dom.selStemSelect.value }),
+            });
+            const res = await resp.json();
+            dom.selStemStatus.textContent = res.ok ? `Assigned ${res.asset.label}` : `Error: ${res.error}`;
+        } catch (err) {
+            dom.selStemStatus.textContent = `Error: ${err.message}`;
+        }
+    });
+    dom.selUploadStemBtn.addEventListener("click", () => dom.selStemFileInput.click());
+    dom.selStemFileInput.addEventListener("change", () => {
+        const file = dom.selStemFileInput.files && dom.selStemFileInput.files[0];
+        if (file) {
+            uploadAudioFile(file, "stem", selectedId, dom.selStemStatus);
+        }
+    });
+
+    dom.addObjectBtn.addEventListener("click", () => {
+        client?.sendCommand({ action: "add_object" });
+    });
+    dom.selRemoveObjBtn.addEventListener("click", () => {
+        client?.sendCommand({ action: "remove_object", id: selectedId });
+    });
+
+    dom.loadPackBtn.addEventListener("click", async () => {
+        const packId = dom.stemPackSelect.value;
+        if (!packId) {
+            return;
+        }
+        dom.soundscapeBiduleStatus.textContent = `Loading stem pack ${packId}…`;
+        try {
+            const resp = await fetch("/api/audio/load_pack", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ pack_id: packId }),
+            });
+            const res = await resp.json();
+            dom.soundscapeBiduleStatus.textContent = res.ok
+                ? `Loaded ${res.objects_loaded} stems and ${res.beds_loaded} soundbeds.`
+                : `Pack error: ${res.error}`;
+        } catch (err) {
+            dom.soundscapeBiduleStatus.textContent = `Pack error: ${err.message}`;
+        }
+    });
+
+    dom.launchSoundscapeBiduleBtn.addEventListener("click", async () => {
+        const cfg = collectBiduleSettings();
+        dom.soundscapeBiduleStatus.textContent = "Generating live soundscape .bidule patch…";
+        try {
+            const resp = await fetch("/api/soundscape/launch_bidule", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ ...cfg, launch: true }),
+            });
+            const res = await resp.json();
+            dom.soundscapeBiduleStatus.textContent = res.ok
+                ? `Bidule: ${res.bidule_name} (${res.message})`
+                : `Bidule error: ${res.error}`;
+        } catch (err) {
+            dom.soundscapeBiduleStatus.textContent = `Bidule error: ${err.message}`;
+        }
+    });
+
+    dom.masterPlayAllBtn.addEventListener("click", () => {
+        client?.sendCommand({ action: "soundscape_master_transport", transport: "play" });
+    });
+    dom.masterRestartAllBtn.addEventListener("click", () => {
+        client?.sendCommand({ action: "soundscape_master_transport", transport: "restart" });
+    });
+    dom.masterStopAllBtn.addEventListener("click", () => {
+        client?.sendCommand({ action: "soundscape_master_transport", transport: "stop" });
+    });
+}
+
+
 async function init() {
     setupRadarPointerHandlers();
     setupControlHandlers();
     setupCalibrationEditor();
     setupVideoControls();
+    setupThemeStemAndSoundbedControls();
 
     const calResp = await fetch("/api/calibration");
     calData = await calResp.json();
     calInitialBackup = cloneJson(calData);
     drawCalCanvas();
     await refreshVideoLibrary();
+    await refreshAudioLibrary();
 
     client = new ProjectorStateClient(
         (state) => {

@@ -17,18 +17,28 @@ from typing import Dict, List, Optional, Tuple
 from urllib.parse import urlparse
 import webbrowser
 
+from audio_manager import (
+    AudioAssetRegistry,
+    build_stem_pack_data,
+    discover_audio_library,
+    prepare_mono_stem_wav,
+    prepare_soundbed_audio,
+)
 from bidule_builder import (
     AllraLayoutInfo,
     discover_allra_layouts,
     generate_bidule_file,
+    generate_soundscape_bidule_file,
     launch_bidule_file,
 )
 from config import (
     AUDIO_ROOT,
+    AudioAssetRole,
     AudioDevicePreset,
     BASE_DIR,
     BIDULE_GENERATED_DIR,
     CALIBRATION_FILE_PATH,
+    CUSTOM_ICONS_DIR,
     DEFAULT_ALLRA_LAYOUT_PATH,
     DEFAULT_HTTP_PORT,
     DEFAULT_OSC_IN_PORT,
@@ -37,9 +47,12 @@ from config import (
     DEFAULT_WS_PORT,
     LaunchMode,
     LoopMode,
+    MAX_ICON_UPLOAD_BYTES,
     PROJECTOR_CONFIGS,
     PROJECTOR_HEIGHT,
     PROJECTOR_WIDTH,
+    SUPPORTED_AUDIO_EXTENSIONS,
+    SUPPORTED_ICON_EXTENSIONS,
     SUPPORTED_VIDEO_EXTENSIONS,
     VIDEO_CACHE_DIR,
     WEB_ROOT,
@@ -62,7 +75,17 @@ CONTENT_TYPES: Dict[str, str] = {
     ".css": "text/css; charset=utf-8",
     ".json": "application/json; charset=utf-8",
     ".wav": "audio/wav",
+    ".mp3": "audio/mpeg",
+    ".ogg": "audio/ogg",
+    ".flac": "audio/flac",
+    ".m4a": "audio/mp4",
+    ".aif": "audio/aiff",
+    ".aiff": "audio/aiff",
     ".png": "image/png",
+    ".svg": "image/svg+xml",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
     ".mp4": "video/mp4",
     ".mov": "video/quicktime",
     ".webm": "video/webm",
@@ -221,6 +244,7 @@ class ChristmasEventHandler(BaseHTTPRequestHandler):
     calibration_payload: bytes = b"{}"
     state_store: EventStateStore
     ws_hub: WebSocketHub
+    audio_registry: AudioAssetRegistry = AudioAssetRegistry()
     valid_projector_ids = {spec.projector_id.value for spec in PROJECTOR_CONFIGS}
 
     def log_message(self, format: str, *args: object) -> None:
@@ -371,6 +395,26 @@ class ChristmasEventHandler(BaseHTTPRequestHandler):
             }
             payload = json.dumps(body).encode("utf-8")
             self._send_bytes(HTTPStatus.OK, payload, CONTENT_TYPES[".json"], delivery)
+            return
+
+        if path == "/api/audio/library":
+            body = discover_audio_library(self.audio_registry)
+            payload = json.dumps(body).encode("utf-8")
+            self._send_bytes(HTTPStatus.OK, payload, CONTENT_TYPES[".json"], delivery)
+            return
+
+        if path.startswith("/audio_asset/"):
+            asset_id = path.replace("/audio_asset/", "", 1).strip("/")
+            resolved = self.audio_registry.resolve(asset_id)
+            if resolved is None:
+                self._send_bytes(HTTPStatus.NOT_FOUND, b"Audio asset not found", "text/plain", delivery)
+                return
+            self._send_file(resolved, delivery)
+            return
+
+        if path.startswith("/custom_icons/"):
+            rel_name = Path(path.replace("/custom_icons/", "", 1)).name
+            self._send_file(CUSTOM_ICONS_DIR / rel_name, delivery)
             return
 
         if path.startswith("/audio/"):
@@ -779,11 +823,318 @@ class ChristmasEventHandler(BaseHTTPRequestHandler):
             CONTENT_TYPES[".json"],
         )
 
+    def _handle_audio_upload(self) -> None:
+        """Stream an uploaded audio file, normalize/preview it, and optionally assign it."""
+        raw_name = self.headers.get("X-Filename", "").strip()
+        role_raw = self.headers.get("X-Audio-Role", AudioAssetRole.MONO_STEM.value).strip().lower()
+        target_id = self.headers.get("X-Target-Id", "").strip()
+
+        if not raw_name:
+            self._send_bytes(
+                HTTPStatus.BAD_REQUEST,
+                json.dumps({"ok": False, "error": "Missing X-Filename header."}).encode("utf-8"),
+                CONTENT_TYPES[".json"],
+            )
+            return
+
+        safe_name = re.sub(r"[^A-Za-z0-9._-]+", "_", Path(raw_name).name).strip("_")
+        ext = Path(safe_name).suffix.lower()
+        if ext not in SUPPORTED_AUDIO_EXTENSIONS:
+            self._send_bytes(
+                HTTPStatus.BAD_REQUEST,
+                json.dumps({"ok": False, "error": f"Unsupported audio format: {ext}"}).encode("utf-8"),
+                CONTENT_TYPES[".json"],
+            )
+            return
+
+        content_len = int(self.headers.get("Content-Length", "0"))
+        if content_len <= 0:
+            self._send_bytes(
+                HTTPStatus.BAD_REQUEST,
+                json.dumps({"ok": False, "error": "Empty audio upload body."}).encode("utf-8"),
+                CONTENT_TYPES[".json"],
+            )
+            return
+
+        uploads_dir = AUDIO_ROOT / "uploads"
+        uploads_dir.mkdir(parents=True, exist_ok=True)
+        temp_path = uploads_dir / safe_name
+
+        remaining = content_len
+        try:
+            with temp_path.open("wb") as fh:
+                while remaining > 0:
+                    chunk = self.rfile.read(min(UPLOAD_CHUNK_BYTES, remaining))
+                    if not chunk:
+                        break
+                    fh.write(chunk)
+                    remaining -= len(chunk)
+
+            if role_raw == AudioAssetRole.SOUNDBED.value:
+                bidule_path, preview_url, channels, ambi_order, dur = prepare_soundbed_audio(
+                    temp_path, self.audio_registry
+                )
+                if target_id:
+                    self.state_store.assign_soundbed_audio(
+                        target_id, bidule_path.name, str(bidule_path), preview_url,
+                        channels, ambi_order, dur,
+                    )
+                self._send_bytes(
+                    HTTPStatus.OK,
+                    json.dumps({
+                        "ok": True,
+                        "role": AudioAssetRole.SOUNDBED.value,
+                        "filename": bidule_path.name,
+                        "path": str(bidule_path),
+                        "preview_url": preview_url,
+                        "channels": channels,
+                        "ambisonic_order": ambi_order,
+                        "duration_sec": round(dur, 2),
+                    }).encode("utf-8"),
+                    CONTENT_TYPES[".json"],
+                )
+                return
+
+            final_path, info = prepare_mono_stem_wav(temp_path, self.audio_registry)
+            if target_id:
+                self.state_store.assign_object_audio(
+                    target_id, final_path.name, str(final_path), info.preview_url
+                )
+            self._send_bytes(
+                HTTPStatus.OK,
+                json.dumps({"ok": True, "role": AudioAssetRole.MONO_STEM.value, "asset": info.to_dict()}).encode("utf-8"),
+                CONTENT_TYPES[".json"],
+            )
+        except Exception as err:
+            self._send_bytes(
+                HTTPStatus.BAD_REQUEST,
+                json.dumps({"ok": False, "error": f"Audio processing failed: {err}"}).encode("utf-8"),
+                CONTENT_TYPES[".json"],
+            )
+
+    def _handle_icon_upload(self) -> None:
+        """Save an uploaded custom icon image (PNG/SVG/JPG/WebP) and optionally assign it."""
+        raw_name = self.headers.get("X-Filename", "").strip()
+        object_id = self.headers.get("X-Object-Id", "").strip()
+        if not raw_name:
+            self._send_bytes(
+                HTTPStatus.BAD_REQUEST,
+                json.dumps({"ok": False, "error": "Missing X-Filename header."}).encode("utf-8"),
+                CONTENT_TYPES[".json"],
+            )
+            return
+
+        safe_name = re.sub(r"[^A-Za-z0-9._-]+", "_", Path(raw_name).name).strip("_")
+        ext = Path(safe_name).suffix.lower()
+        if ext not in SUPPORTED_ICON_EXTENSIONS:
+            self._send_bytes(
+                HTTPStatus.BAD_REQUEST,
+                json.dumps({"ok": False, "error": f"Unsupported icon format: {ext}"}).encode("utf-8"),
+                CONTENT_TYPES[".json"],
+            )
+            return
+
+        content_len = int(self.headers.get("Content-Length", "0"))
+        if content_len <= 0 or content_len > MAX_ICON_UPLOAD_BYTES:
+            self._send_bytes(
+                HTTPStatus.BAD_REQUEST,
+                json.dumps({"ok": False, "error": "Icon file must be between 1 byte and 5 MB."}).encode("utf-8"),
+                CONTENT_TYPES[".json"],
+            )
+            return
+
+        CUSTOM_ICONS_DIR.mkdir(parents=True, exist_ok=True)
+        dest_path = CUSTOM_ICONS_DIR / safe_name
+        raw_bytes = self.rfile.read(content_len)
+        dest_path.write_bytes(raw_bytes)
+        icon_url = f"/custom_icons/{safe_name}"
+
+        if object_id:
+            self.state_store.apply_command({
+                "action": "update_object",
+                "id": object_id,
+                "custom_icon_url": icon_url,
+            })
+
+        self._send_bytes(
+            HTTPStatus.OK,
+            json.dumps({"ok": True, "filename": safe_name, "url": icon_url}).encode("utf-8"),
+            CONTENT_TYPES[".json"],
+        )
+
+    def _handle_assign_stem(self, cmd: Dict) -> None:
+        """Assign an existing local audio file as a sound object's mono stem."""
+        object_id = str(cmd.get("object_id", "")).strip()
+        raw_path = str(cmd.get("path", "")).strip()
+        if not object_id or not raw_path:
+            self._send_bytes(
+                HTTPStatus.BAD_REQUEST,
+                json.dumps({"ok": False, "error": "object_id and path are required."}).encode("utf-8"),
+                CONTENT_TYPES[".json"],
+            )
+            return
+
+        try:
+            final_path, info = prepare_mono_stem_wav(Path(raw_path), self.audio_registry)
+        except Exception as err:
+            self._send_bytes(
+                HTTPStatus.BAD_REQUEST,
+                json.dumps({"ok": False, "error": str(err)}).encode("utf-8"),
+                CONTENT_TYPES[".json"],
+            )
+            return
+
+        ok = self.state_store.assign_object_audio(
+            object_id, final_path.name, str(final_path), info.preview_url
+        )
+        status = HTTPStatus.OK if ok else HTTPStatus.NOT_FOUND
+        self._send_bytes(
+            status,
+            json.dumps({"ok": ok, "asset": info.to_dict()}).encode("utf-8"),
+            CONTENT_TYPES[".json"],
+        )
+
+    def _handle_assign_soundbed(self, cmd: Dict) -> None:
+        """Assign an existing Ambisonic or stereo audio file to a soundbed slot."""
+        bed_id = str(cmd.get("bed_id", "")).strip()
+        raw_path = str(cmd.get("path", "")).strip()
+        if not bed_id or not raw_path:
+            self._send_bytes(
+                HTTPStatus.BAD_REQUEST,
+                json.dumps({"ok": False, "error": "bed_id and path are required."}).encode("utf-8"),
+                CONTENT_TYPES[".json"],
+            )
+            return
+
+        try:
+            bidule_path, preview_url, channels, ambi_order, dur = prepare_soundbed_audio(
+                Path(raw_path), self.audio_registry
+            )
+        except Exception as err:
+            self._send_bytes(
+                HTTPStatus.BAD_REQUEST,
+                json.dumps({"ok": False, "error": str(err)}).encode("utf-8"),
+                CONTENT_TYPES[".json"],
+            )
+            return
+
+        ok = self.state_store.assign_soundbed_audio(
+            bed_id, bidule_path.name, str(bidule_path), preview_url,
+            channels, ambi_order, dur,
+        )
+        status = HTTPStatus.OK if ok else HTTPStatus.NOT_FOUND
+        self._send_bytes(
+            status,
+            json.dumps({
+                "ok": ok,
+                "filename": bidule_path.name,
+                "preview_url": preview_url,
+                "channels": channels,
+                "ambisonic_order": ambi_order,
+                "duration_sec": round(dur, 2),
+            }).encode("utf-8"),
+            CONTENT_TYPES[".json"],
+        )
+
+    def _handle_load_stem_pack(self, cmd: Dict) -> None:
+        """Load a complete stem and soundbed pack (e.g. default Christmas or Natale v5)."""
+        pack_id = str(cmd.get("pack_id", "")).strip()
+        if not pack_id:
+            self._send_bytes(
+                HTTPStatus.BAD_REQUEST,
+                json.dumps({"ok": False, "error": "Missing pack_id."}).encode("utf-8"),
+                CONTENT_TYPES[".json"],
+            )
+            return
+
+        try:
+            objects_data, beds_data = build_stem_pack_data(pack_id, self.audio_registry)
+            self.state_store.apply_stem_pack(objects_data, beds_data)
+        except Exception as err:
+            self._send_bytes(
+                HTTPStatus.BAD_REQUEST,
+                json.dumps({"ok": False, "error": str(err)}).encode("utf-8"),
+                CONTENT_TYPES[".json"],
+            )
+            return
+
+        self._send_bytes(
+            HTTPStatus.OK,
+            json.dumps({
+                "ok": True,
+                "pack_id": pack_id,
+                "objects_loaded": len(objects_data),
+                "beds_loaded": len(beds_data),
+            }).encode("utf-8"),
+            CONTENT_TYPES[".json"],
+        )
+
+    def _handle_launch_soundscape_bidule(self, cmd: Dict) -> None:
+        """Generate and optionally launch a live soundscape .bidule patch with MultiEncoder + AllRA."""
+        export = self.state_store.get_soundscape_export_data()
+        layout_name = str(cmd.get("allra_layout_file", export["allra_layout_file"])).strip()
+        device_preset = _parse_audio_device_preset(
+            cmd.get("audio_device_preset", export["audio_device_preset"])
+        )
+        custom_device = str(cmd.get("audio_device_custom", export["audio_device_custom"])).strip()
+        channel_offset = max(0, int(cmd.get("audio_channel_offset", export["audio_channel_offset"]) or 0))
+        decoder_order = max(0, int(cmd.get("decoder_order", export["decoder_order"]) or 0))
+        launch_after = bool(cmd.get("launch", True))
+
+        try:
+            layout = _resolve_allra_layout(layout_name)
+            safe_layout = re.sub(r"[^A-Za-z0-9._-]+", "_", Path(layout.filename).stem).strip("_")[:40]
+            out_path = BIDULE_GENERATED_DIR / f"live_soundscape_{safe_layout}.bidule"
+            generate_soundscape_bidule_file(
+                stem_specs=export["stems"],
+                bed_specs=export["beds"],
+                layout=layout,
+                output_path=out_path,
+                multiencoder_osc_port=int(export["multiencoder_osc_port"]),
+                device_preset=device_preset,
+                custom_device_name=custom_device,
+                channel_offset=channel_offset,
+                decoder_order=decoder_order if decoder_order > 0 else None,
+            )
+            if launch_after:
+                launched, msg = launch_bidule_file(out_path)
+            else:
+                launched, msg = False, f"Generated {out_path.name}."
+        except Exception as err:
+            self._send_bytes(
+                HTTPStatus.BAD_REQUEST,
+                json.dumps({"ok": False, "error": str(err)}).encode("utf-8"),
+                CONTENT_TYPES[".json"],
+            )
+            return
+
+        self.state_store.set_soundscape_bidule_info(out_path, launched)
+        self._send_bytes(
+            HTTPStatus.OK,
+            json.dumps({
+                "ok": True,
+                "bidule_path": str(out_path),
+                "bidule_name": out_path.name,
+                "launched": launched,
+                "layout": layout.filename,
+                "message": msg,
+            }).encode("utf-8"),
+            CONTENT_TYPES[".json"],
+        )
+
     def do_POST(self) -> None:
-        """Handle binary video upload, JSON commands, calibration, and Bidule launch."""
+        """Handle binary uploads, JSON commands, calibration, audio, and Bidule launch."""
         parsed = urlparse(self.path)
         if parsed.path == "/api/video/upload":
             self._handle_video_upload()
+            return
+
+        if parsed.path == "/api/audio/upload":
+            self._handle_audio_upload()
+            return
+
+        if parsed.path == "/api/icons/upload":
+            self._handle_icon_upload()
             return
 
         cmd = self._read_json_body()
@@ -813,6 +1164,22 @@ class ChristmasEventHandler(BaseHTTPRequestHandler):
 
         if parsed.path == "/api/video/launch_bidule":
             self._handle_launch_bidule(cmd)
+            return
+
+        if parsed.path == "/api/audio/assign_stem":
+            self._handle_assign_stem(cmd)
+            return
+
+        if parsed.path == "/api/audio/assign_soundbed":
+            self._handle_assign_soundbed(cmd)
+            return
+
+        if parsed.path == "/api/audio/load_pack":
+            self._handle_load_stem_pack(cmd)
+            return
+
+        if parsed.path == "/api/soundscape/launch_bidule":
+            self._handle_launch_soundscape_bidule(cmd)
             return
 
         if parsed.path != "/api/command":

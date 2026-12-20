@@ -7,13 +7,14 @@ Projection mapping, synchronized multi-projector playback, and real-time interac
 ```text
 .
 ├── christmas_event/                # Real-time WebGL2 projection, 360° video & soundscape
-│   ├── config.py                   # Room constants, enums, sound objects, Bidule defaults
+│   ├── config.py                   # Room constants, themes, icons, soundbeds, Bidule defaults
 │   ├── geometry.py                 # Pure-Python 3×3 homography solver & JSON save/reload
 │   ├── osc_bridge.py               # Zero-dependency UDP OSC sender & listener
 │   ├── ws_hub.py                   # Thread-safe 60 Hz state store & RFC 6455 WebSocket hub
-│   ├── bidule_builder.py           # Zero-dependency .bidule + VST3 AllRADecoder generator
+│   ├── audio_manager.py            # Audio library, mono normalization & Ambisonic bed previews
+│   ├── bidule_builder.py           # Zero-dependency .bidule + MultiEncoder/AllRADecoder generator
 │   ├── video_pipeline.py           # ffprobe/ffmpeg Ambisonics extractor & web MP4 cache
-│   ├── server.py                   # Streaming HTTP server, REST API, upload, kiosk launcher
+│   ├── server.py                   # Streaming HTTP server, REST API, uploads, kiosk launcher
 │   ├── calibration_tuned.json      # Tuned live projection calibration JSON
 │   ├── layouts/
 │   │   └── RCF-all-3-rings-decoder.json # Latest 33-ch AllRADecoder loudspeaker layout
@@ -81,7 +82,13 @@ From **`/controller`**, switch to **360° Ambisonics Video** mode to project any
 
 ### 4. Interfaces & Controls
 
-- **`/controller`**: Mode switcher (`Interactive Christmas` / `360° Ambisonics Video`), video upload & Bidule AllRADecoder launcher, touch/mouse 360° octagonal room radar, Gamepad/Joystick support (`L-Stick` aim, `A/Cross` pick/release, `X` cycle, `Y` mute, `R-Stick` gain, `Start` auto-orbit), keyboard fallback (`Arrows`/`Space`/`Tab`), Web Audio API **HRTF 3D audio preview**, scene presets, OSC target settings, and the **Live Corner Calibration** editor (load existing JSON, drag corners or nudge by pixel, toggle wireframe across all projectors, and save to a new `.json` file).
+- **`/controller`**:
+  - **Mode Switcher**: Switch live between `Interactive Christmas` and `360° Ambisonics Video`.
+  - **Graphical Themes & Atmosphere**: 6 live WebGL2 themes (`Christmas Winter Eve`, `Cosmic Nebula`, `Enchanted Forest`, `Bioluminescent Ocean`, `Neon Synth Grid`, `Minimal Dark Studio`) with live Primary, Secondary, and Background color pickers.
+  - **Sound Objects (up to 8 mono stems)**: Edit name, color, procedural icon (10 WebGL2 emblems), upload custom PNG/SVG/JPG/WebP icons (rendered via a shared sprite atlas), replace any mono stem with uploaded or local audio (auto-normalized to 48 kHz 24-bit mono PCM WAV with live Web Audio hot-reload), add/remove objects, load stem packs, or generate and launch a complete live **MultiEncoder → AllRADecoder** `.bidule` patch.
+  - **Soundbed Control**: 2 background soundbed slots (stereo or multi-channel Ambisonics) with file upload/selection, auto-generated stereo browser preview for 3OA/FOA beds, Play/Stop/Loop, Gain dB, Ambisonic `SceneRotator` Yaw, and Master Play/Restart/Stop All controls.
+  - **Live Corner Calibration**: Switch calibration JSONs, drag corners or nudge by pixel, toggle wireframe across all projectors, and save to a new `.json` file.
+  - **Input & Preview**: Touch/mouse 360° octagonal room radar, Gamepad/Joystick support (`L-Stick` aim, `A/Cross` pick/release, `X` cycle, `Y` mute, `R-Stick` gain, `Start` auto-orbit), keyboard fallback (`Arrows`/`Space`/`Tab`), and Web Audio API **HRTF 3D audio preview**.
 - **`/preview`**: Live 2×2 calibrated WebGL2 preview of all 4 projectors (`1e2`, `3e4`, `5e6`, `7e8`).
 - **`/projector/<id>`**: Borderless fullscreen output for each physical projector (`H` wireframe, `F` fullscreen).
 

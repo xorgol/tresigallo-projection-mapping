@@ -10,8 +10,15 @@
 *.blend1
 *.png
 *.bidule
+*.rar
+*.zip
 christmas_event/audio/*.wav
 !christmas_event/audio/.gitkeep
+christmas_event/audio/stems/
+christmas_event/audio/beds/
+christmas_event/audio/previews/
+christmas_event/audio/uploads/
+christmas_event/custom_icons/
 christmas_event/video_cache/
 christmas_event/bidule_generated/
 

@@ -19,6 +19,10 @@ CALIBRATION_FILE_PATH = (
 )
 WEB_ROOT = BASE_DIR / "web"
 AUDIO_ROOT = BASE_DIR / "audio"
+STEMS_UPLOAD_DIR = AUDIO_ROOT / "stems"
+BEDS_UPLOAD_DIR = AUDIO_ROOT / "beds"
+AUDIO_PREVIEW_CACHE_DIR = AUDIO_ROOT / "previews"
+CUSTOM_ICONS_DIR = BASE_DIR / "custom_icons"
 LAYOUTS_DIR = BASE_DIR / "layouts"
 DEFAULT_ALLRA_LAYOUT_PATH = LAYOUTS_DIR / "RCF-all-3-rings-decoder.json"
 VIDEO_CACHE_DIR = BASE_DIR / "video_cache"
@@ -43,7 +47,7 @@ class OscFormat(Enum):
 
 
 class SoundObjectKind(Enum):
-    """Semantic kind determining procedural visuals for each Christmas sound object."""
+    """Semantic kind determining procedural visuals for each sound object."""
 
     SLEIGH_BELLS = "sleigh_bells"
     FIREPLACE = "fireplace"
@@ -51,6 +55,28 @@ class SoundObjectKind(Enum):
     MUSIC_BOX = "music_box"
     WINTER_WIND = "winter_wind"
     CHOIR_PAD = "choir_pad"
+    ORB = "orb"
+    DIAMOND = "diamond"
+    WAVE = "wave"
+    SUNBURST = "sunburst"
+
+
+class VisualTheme(Enum):
+    """Selectable real-time WebGL2 graphical themes across all 8 walls and floor."""
+
+    CHRISTMAS_EVE = "christmas_eve"
+    COSMIC_NEBULA = "cosmic_nebula"
+    FOREST_FIREFLIES = "forest_fireflies"
+    OCEAN_ABYSS = "ocean_abyss"
+    NEON_HORIZON = "neon_horizon"
+    MINIMAL_STUDIO = "minimal_studio"
+
+
+class AudioAssetRole(Enum):
+    """Distinguishes mono spatialized object stems from background soundbeds."""
+
+    MONO_STEM = "stem"
+    SOUNDBED = "soundbed"
 
 
 class LaunchMode(Enum):
@@ -175,9 +201,137 @@ ALLRA_VST3_TYPE = "{ABCDEF01-9182-FAEB-4945-4D41416C5261}"
 ALLRA_VST2_TYPE = "1097618017"
 ALLRA_DISPLAY_NAME = "AllRADecoder default ins default outs_0"
 
-# Video preparation defaults
+# Video and audio preparation defaults
 SUPPORTED_VIDEO_EXTENSIONS: Tuple[str, ...] = (".mp4", ".mov", ".mkv", ".webm")
+SUPPORTED_AUDIO_EXTENSIONS: Tuple[str, ...] = (".wav", ".mp3", ".ogg", ".flac", ".m4a", ".aif", ".aiff")
+SUPPORTED_ICON_EXTENSIONS: Tuple[str, ...] = (".png", ".svg", ".jpg", ".jpeg", ".webp")
 VIDEO_MAX_WEB_WIDTH = 4096
+
+# Live soundscape object/soundbed limits and Bidule plugin identifiers
+MAX_SOUND_OBJECTS = 8
+MAX_SOUNDBEDS = 2
+MAX_ICON_UPLOAD_BYTES = 5 * 1024 * 1024
+MULTIENCODER_VST3_TYPE = "{ABCDEF01-9182-FAEB-4945-4D414D75456E}"
+MULTIENCODER_DISPLAY_NAME = "MultiEncoder default ins default outs_0"
+SCENEROTATOR_VST3_TYPE = "{ABCDEF01-9182-FAEB-4945-4D415363526F}"
+SCENEROTATOR_DISPLAY_NAME = "SceneRotator default ins default outs_0"
+DEFAULT_BED_ROTATOR_BASE_PORT = 9004
+BIDULE_MAX_LINEAR_GAIN = 3.16228
+EXTRA_OBJECT_COLORS: Tuple[str, ...] = ("#F77F00", "#80ED99")
+EXTRA_OBJECT_KINDS: Tuple[SoundObjectKind, ...] = (SoundObjectKind.ORB, SoundObjectKind.SUNBURST)
+
+ICON_LABELS: Dict[SoundObjectKind, str] = {
+    SoundObjectKind.SLEIGH_BELLS: "Sleigh Bells",
+    SoundObjectKind.FIREPLACE: "Fireplace Flame",
+    SoundObjectKind.CHURCH_CARILLON: "Carillon Chime",
+    SoundObjectKind.MUSIC_BOX: "Snowflake Star",
+    SoundObjectKind.WINTER_WIND: "Swirling Wind",
+    SoundObjectKind.CHOIR_PAD: "Halo Aura",
+    SoundObjectKind.ORB: "Glowing Orb",
+    SoundObjectKind.DIAMOND: "Crystal Diamond",
+    SoundObjectKind.WAVE: "Acoustic Wave",
+    SoundObjectKind.SUNBURST: "Radial Sunburst",
+}
+
+THEME_PRESETS: Dict[str, Dict] = {
+    VisualTheme.CHRISTMAS_EVE.value: {
+        "label": "Christmas Winter Eve",
+        "primary_color": "#14D18C",
+        "secondary_color": "#6147E0",
+        "bg_tint": "#0F2447",
+        "default_particles": 0.78,
+        "default_atmosphere": 0.72,
+        "particles_label": "Snow Intensity",
+        "atmosphere_label": "Aurora Intensity",
+    },
+    VisualTheme.COSMIC_NEBULA.value: {
+        "label": "Cosmic Nebula",
+        "primary_color": "#D946EF",
+        "secondary_color": "#38BDF8",
+        "bg_tint": "#0B0722",
+        "default_particles": 0.85,
+        "default_atmosphere": 0.82,
+        "particles_label": "Starfield Drift",
+        "atmosphere_label": "Nebula Glow",
+    },
+    VisualTheme.FOREST_FIREFLIES.value: {
+        "label": "Enchanted Forest",
+        "primary_color": "#A3E635",
+        "secondary_color": "#10B981",
+        "bg_tint": "#061A14",
+        "default_particles": 0.70,
+        "default_atmosphere": 0.65,
+        "particles_label": "Firefly Density",
+        "atmosphere_label": "Canopy Mist",
+    },
+    VisualTheme.OCEAN_ABYSS.value: {
+        "label": "Bioluminescent Ocean",
+        "primary_color": "#22D3EE",
+        "secondary_color": "#3B82F6",
+        "bg_tint": "#031628",
+        "default_particles": 0.75,
+        "default_atmosphere": 0.78,
+        "particles_label": "Bubble Drift",
+        "atmosphere_label": "Caustics Intensity",
+    },
+    VisualTheme.NEON_HORIZON.value: {
+        "label": "Neon Synth Grid",
+        "primary_color": "#FF2E93",
+        "secondary_color": "#00F5D4",
+        "bg_tint": "#120624",
+        "default_particles": 0.55,
+        "default_atmosphere": 0.85,
+        "particles_label": "Synth Sparks",
+        "atmosphere_label": "Grid Glow",
+    },
+    VisualTheme.MINIMAL_STUDIO.value: {
+        "label": "Minimal Dark Studio",
+        "primary_color": "#64748B",
+        "secondary_color": "#334155",
+        "bg_tint": "#080A0F",
+        "default_particles": 0.12,
+        "default_atmosphere": 0.25,
+        "particles_label": "Dust Motes",
+        "atmosphere_label": "Horizon Ring",
+    },
+}
+
+
+@dataclass(frozen=True)
+class SoundbedSpec:
+    """Default configuration for one background soundbed slot."""
+
+    bed_id: str
+    name: str
+    bidule_player_name: str
+    bidule_gain_name: str
+    rotator_osc_port: int
+    initial_gain_db: float
+
+
+DEFAULT_SOUNDBED_SPECS: Tuple[SoundbedSpec, ...] = (
+    SoundbedSpec(
+        bed_id="bed_1",
+        name="Soundbed 1 (Ambience)",
+        bidule_player_name="Audio_File_Player_Bed1",
+        bidule_gain_name="Multi_Gain_Bed1",
+        rotator_osc_port=DEFAULT_BED_ROTATOR_BASE_PORT,
+        initial_gain_db=-3.0,
+    ),
+    SoundbedSpec(
+        bed_id="bed_2",
+        name="Soundbed 2 (Pad)",
+        bidule_player_name="Audio_File_Player_Bed2",
+        bidule_gain_name="Multi_Gain_Bed2",
+        rotator_osc_port=DEFAULT_BED_ROTATOR_BASE_PORT + 1,
+        initial_gain_db=-6.0,
+    ),
+)
+
+
+def bidule_stem_module_name(channel: int) -> str:
+    """Return the canonical Bidule Audio File Player name for a mono stem channel."""
+    return f"Audio_File_Player_Stem_{int(channel)}"
 
 # Room and optical calibration constants matching projection_mapper_with_floor.py
 PROJECTOR_WIDTH = 1920

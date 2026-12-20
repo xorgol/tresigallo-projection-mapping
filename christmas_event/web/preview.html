@@ -127,6 +127,7 @@
 
     <script type="module">
         import {
+            IconAtlasManager,
             PROJECTOR_IDS,
             ProjectorRenderer,
             ProjectorStateClient,
@@ -141,6 +142,7 @@
         let wireframeOn = false;
         let client = null;
         let videoSync = null;
+        let iconAtlas = null;
 
         // Gamepad state tracking so an operator can also drive directly from /preview
         let cursorAz = 0;
@@ -213,6 +215,7 @@
                 renderers.push(new ProjectorRenderer(canvas, pid, calibration));
             }
             videoSync = new SyncedVideoController();
+            iconAtlas = new IconAtlasManager();
 
             client = new ProjectorStateClient(
                 (state) => {
@@ -254,10 +257,13 @@
                     if (videoSync) {
                         videoSync.sync(client.latestState.video);
                     }
+                    if (iconAtlas) {
+                        iconAtlas.sync(client.latestState.objects);
+                    }
                     const t = (nowMs - startMs) * 0.001;
                     const vidEl = videoSync ? videoSync.videoEl : null;
                     for (const r of renderers) {
-                        r.render(t, client.latestState, client.trailHistory, vidEl);
+                        r.render(t, client.latestState, client.trailHistory, vidEl, iconAtlas);
                     }
                 }
                 requestAnimationFrame(loop);

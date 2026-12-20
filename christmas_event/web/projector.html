@@ -46,6 +46,7 @@
 
     <script type="module">
         import {
+            IconAtlasManager,
             PROJECTOR_IDS,
             ProjectorRenderer,
             ProjectorStateClient,
@@ -63,6 +64,7 @@
         let renderer = null;
         let client = null;
         let videoSync = null;
+        let iconAtlas = null;
         let showHud = false;
 
         function updateHud(text) {
@@ -76,6 +78,7 @@
 
             renderer = new ProjectorRenderer(canvas, projectorId, calibration);
             videoSync = new SyncedVideoController();
+            iconAtlas = new IconAtlasManager();
             client = new ProjectorStateClient(
                 null,
                 (connected) => {
@@ -97,11 +100,15 @@
                     if (videoSync) {
                         videoSync.sync(client.latestState.video);
                     }
+                    if (iconAtlas) {
+                        iconAtlas.sync(client.latestState.objects);
+                    }
                     renderer.render(
                         (nowMs - startMs) * 0.001,
                         client.latestState,
                         client.trailHistory,
-                        videoSync ? videoSync.videoEl : null
+                        videoSync ? videoSync.videoEl : null,
+                        iconAtlas
                     );
                 }
                 requestAnimationFrame(frame);

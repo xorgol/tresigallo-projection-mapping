@@ -19,6 +19,7 @@ from config import (
     AllraPluginFormat,
     AllraWeights,
     AudioDevicePreset,
+    BIDULE_MAX_LINEAR_GAIN,
     BIDULE_VIDEO_PLAYER_NAME,
     CUSTOM_AUDIO_OUTPUT_TYPE,
     DEFAULT_ALLRA_LAYOUT_PATH,
@@ -30,6 +31,10 @@ from config import (
     MADIFACE_DEVICE_TYPE,
     MADIFACE_IN_CHANNELS,
     MADIFACE_OUT_CHANNELS,
+    MULTIENCODER_DISPLAY_NAME,
+    MULTIENCODER_VST3_TYPE,
+    SCENEROTATOR_DISPLAY_NAME,
+    SCENEROTATOR_VST3_TYPE,
 )
 
 
@@ -55,6 +60,12 @@ ROOT_GROUP_UID = "UID_1026570522"
 PLAYER_MODULE_UID = "UID_2000000001"
 ALLRA_MODULE_UID = "UID_2000000002"
 OUTPUT_DEVICE_UID = "UID_2000000003"
+MULTIENCODER_MODULE_UID = "UID_3000000100"
+STEM_UID_BASE = 3000000001
+BED_PLAYER_UID_BASE = 3000000200
+BED_GAIN_UID_BASE = 3000000300
+BED_ROTATOR_UID_BASE = 3000000400
+DEFAULT_SOUNDSCAPE_AMBI_ORDER = 3
 
 # Bidule XML header and schema metadata
 BIDULE_XML_DECLARATION = '<?xml version="1.0" encoding="ISO-8859-1"?>\n'
@@ -705,3 +716,353 @@ def launch_bidule_file(bidule_path: Path) -> Tuple[bool, str]:
         return False, f"Failed to launch Bidule: {err}"
 
     return True, f"Launched {bidule_path.name} in Plogue Bidule."
+
+
+def _db_to_linear_gain(gain_db: float, muted: bool) -> float:
+    """Convert dB gain and mute state to Bidule MultiGain linear scale."""
+    if muted:
+        return 0.0
+    lin = math.pow(10.0, float(gain_db) / 20.0)
+    return max(0.0, min(BIDULE_MAX_LINEAR_GAIN, lin))
+
+
+def build_multiencoder_vst3_state(
+    objects: Sequence[Dict],
+    osc_port: int,
+    order: int = DEFAULT_SOUNDSCAPE_AMBI_ORDER,
+) -> Tuple[str, int, int]:
+    """Build encoded VST3ComponentState for IEM MultiEncoder initialized to live objects."""
+    clamped_order = max(MIN_ALLRA_ORDER, min(MAX_ALLRA_ORDER, int(order)))
+    root = ET.Element("MultiEncoder")
+    ET.SubElement(root, "PARAM", {"id": "inputSetting", "value": f"{float(max(1, len(objects)))}"})
+    ET.SubElement(root, "PARAM", {"id": "orderSetting", "value": f"{float(clamped_order)}"})
+    ET.SubElement(root, "PARAM", {"id": "useSN3D", "value": "1.0"})
+
+    for idx, obj in enumerate(objects):
+        ET.SubElement(root, "PARAM", {"id": f"azimuth{idx}", "value": repr(float(obj.get("azimuth", 0.0)))})
+        ET.SubElement(root, "PARAM", {"id": f"elevation{idx}", "value": repr(float(obj.get("elevation", 0.0)))})
+        ET.SubElement(root, "PARAM", {"id": f"gain{idx}", "value": repr(float(obj.get("gain_db", 0.0)))})
+        ET.SubElement(root, "PARAM", {"id": f"mute{idx}", "value": "1.0" if obj.get("muted") else "0.0"})
+
+    ET.SubElement(
+        root,
+        "OSCConfig",
+        {
+            "ReceiverPort": str(int(osc_port)),
+            "SenderIP": "",
+            "SenderPort": "-1",
+            "SenderOSCAddress": "/MultiEncoder/",
+            "SenderInterval": "100",
+        },
+    )
+
+    body = ET.tostring(root, encoding="unicode")
+    xml_bytes = f'<?xml version="1.0" encoding="UTF-8"?> {body}'.encode("utf-8")
+    raw = VC2_MAGIC + struct.pack("<I", len(xml_bytes)) + xml_bytes + VST3_JUCE_TRAILER
+    return encode_bidule_chunk(raw)
+
+
+def build_scenerotator_vst3_state(
+    yaw_deg: float,
+    osc_port: int,
+) -> Tuple[str, int, int]:
+    """Build encoded VST3ComponentState for IEM SceneRotator matching yaw and OSC port."""
+    half_rad = math.radians(float(yaw_deg)) * 0.5
+    qw = math.cos(half_rad)
+    qz = math.sin(half_rad)
+
+    root = ET.Element("SceneRotator", {"MidiDeviceName": "", "MidiDeviceScheme": "0"})
+    params = (
+        ("invertPitch", "0.0"),
+        ("invertQuaternion", "0.0"),
+        ("invertRoll", "0.0"),
+        ("invertYaw", "0.0"),
+        ("orderSetting", "0.0"),
+        ("pitch", "0.0"),
+        ("qw", repr(qw)),
+        ("qx", "0.0"),
+        ("qy", "0.0"),
+        ("qz", repr(qz)),
+        ("roll", "0.0"),
+        ("rotationSequence", "1.0"),
+        ("useSN3D", "1.0"),
+        ("yaw", repr(float(yaw_deg))),
+    )
+    for param_id, value in params:
+        ET.SubElement(root, "PARAM", {"id": param_id, "value": value})
+
+    ET.SubElement(
+        root,
+        "OSCConfig",
+        {
+            "ReceiverPort": str(int(osc_port)),
+            "SenderIP": "",
+            "SenderPort": "-1",
+            "SenderOSCAddress": "/SceneRotator/",
+            "SenderInterval": "100",
+        },
+    )
+
+    body = ET.tostring(root, encoding="unicode")
+    xml_bytes = f'<?xml version="1.0" encoding="UTF-8"?> {body}'.encode("utf-8")
+    raw = VC2_MAGIC + struct.pack("<I", len(xml_bytes)) + xml_bytes + VST3_JUCE_TRAILER
+    return encode_bidule_chunk(raw)
+
+
+def _add_multigain_node(
+    group: ET.Element,
+    uid: str,
+    display_name: str,
+    channels: int,
+    linear_gain: float,
+    pos_x: int,
+    pos_y: int,
+) -> int:
+    """Append a Bidule MultiGain4 or MultiGain16 with ParameterLinks to master Param 3."""
+    gain_size = 16 if channels > 4 else 4
+    gain_type = "com.plogue.MultiGain16" if gain_size == 16 else "com.plogue.MultiGain4"
+    node = ET.SubElement(
+        group,
+        "Bidule",
+        {
+            "id": uid,
+            "type": gain_type,
+            "displayName": display_name,
+            "processingMode": "process",
+        },
+    )
+    ET.SubElement(node, "Geometry", {"x": str(pos_x), "y": str(pos_y), "w": "0", "h": "0"})
+    _add_channel_config(node, num_in=gain_size, num_out=gain_size)
+    _add_gui(node, x=180, y=500, w=680, h=220, generic=True)
+    _add_standard_meta_params(node)
+
+    gain_val = f"{linear_gain:.6f}"
+    for ch in range(gain_size):
+        mute_id = str(1 + ch * 4)
+        gain_id = str(3 + ch * 4)
+        _add_param(node, mute_id, "0", "0", "1")
+        _add_param(node, gain_id, gain_val, "0", str(BIDULE_MAX_LINEAR_GAIN))
+
+    for ch in range(1, gain_size):
+        ET.SubElement(
+            group,
+            "ParameterLink",
+            {
+                "producerId": uid,
+                "producerParamId": "3",
+                "listenerId": uid,
+                "listenerParamId": str(3 + ch * 4),
+            },
+        )
+    return gain_size
+
+
+def _add_audio_player_node(
+    group: ET.Element,
+    uid: str,
+    display_name: str,
+    wav_path: Path,
+    player_channels: int,
+    loop_mode: LoopMode,
+    pos_x: int,
+    pos_y: int,
+) -> None:
+    player = ET.SubElement(
+        group,
+        "Bidule",
+        {
+            "id": uid,
+            "type": f"com.plogue.AudioFileInput_{player_channels}",
+            "displayName": display_name,
+            "processingMode": "process",
+        },
+    )
+    ET.SubElement(player, "Geometry", {"x": str(pos_x), "y": str(pos_y), "w": "0", "h": "0"})
+    _add_channel_config(player, num_in=0, num_out=player_channels)
+    _add_gui(player, x=60, y=60, w=320, h=235, generic=True)
+    _add_standard_meta_params(player)
+    _add_param(player, "0", str(wav_path.resolve()), "0", "0", locked="true", mutation="0")
+    _add_param(player, "1", "0", "0", "1")
+    _add_param(player, "3", "1" if loop_mode == LoopMode.LOOP else "0", "0", "1")
+    _add_param(player, "4", "1.0", "0", "2")
+
+
+def generate_soundscape_bidule_file(
+    stem_specs: Sequence[Dict],
+    bed_specs: Sequence[Dict],
+    layout: AllraLayoutInfo,
+    output_path: Path,
+    multiencoder_osc_port: int,
+    device_preset: AudioDevicePreset = AudioDevicePreset.MADIFACE_XT,
+    custom_device_name: str = "",
+    channel_offset: int = 0,
+    decoder_order: Optional[int] = None,
+    ambi_order: int = DEFAULT_SOUNDSCAPE_AMBI_ORDER,
+) -> Path:
+    """Generate a live soundscape .bidule: Mono Stems -> MultiEncoder + Beds -> AllRADecoder -> Output."""
+    effective_order = (
+        max(MIN_ALLRA_ORDER, min(MAX_ALLRA_ORDER, int(decoder_order)))
+        if decoder_order and decoder_order > 0
+        else layout.decoder_order
+    )
+    safe_offset = max(0, int(channel_offset))
+    enc_order = max(MIN_ALLRA_ORDER, min(MAX_ALLRA_ORDER, int(ambi_order)))
+    enc_channels = (enc_order + 1) * (enc_order + 1)
+
+    board = ET.Element(
+        "BoardLayout",
+        {
+            "xmlns:xsi": BIDULE_XSI_NS,
+            "xsi:noNamespaceSchemaLocation": BIDULE_XSD_NAME,
+            "scaleFactor": BIDULE_SCALE_FACTOR,
+        },
+    )
+    ET.SubElement(board, "MediaPool")
+
+    group = ET.SubElement(
+        board,
+        "BiduleGroup",
+        {
+            "id": ROOT_GROUP_UID,
+            "displayName": "",
+            "zoom": "1",
+            "processingMode": "process",
+            "version": "0.0",
+        },
+    )
+    ET.SubElement(group, "Geometry", {"x": "80", "y": "60", "w": "1360", "h": "860"})
+    _add_param(group, "-11", "0", "0", "1")
+    _add_standard_meta_params(group)
+
+    # 1. Mono stem Audio File Players -> IEM MultiEncoder VST3
+    active_stems = [s for s in stem_specs if s.get("wav_path")]
+    for idx, stem in enumerate(active_stems):
+        stem_uid = f"UID_{STEM_UID_BASE + idx}"
+        _add_audio_player_node(
+            group=group,
+            uid=stem_uid,
+            display_name=str(stem["module_name"]),
+            wav_path=Path(stem["wav_path"]),
+            player_channels=1,
+            loop_mode=LoopMode.LOOP,
+            pos_x=-580,
+            pos_y=360 - idx * 95,
+        )
+        _add_link(group, stem_uid, 0, MULTIENCODER_MODULE_UID, idx)
+
+    enc = ET.SubElement(
+        group,
+        "Bidule",
+        {
+            "id": MULTIENCODER_MODULE_UID,
+            "type": MULTIENCODER_VST3_TYPE,
+            "displayName": MULTIENCODER_DISPLAY_NAME,
+            "processingMode": "process",
+        },
+    )
+    ET.SubElement(enc, "Geometry", {"x": "-260", "y": "160", "w": "0", "h": "0"})
+    _add_channel_config(enc, num_in=ALLRA_IO_CHANNELS, num_out=ALLRA_IO_CHANNELS)
+    _add_gui(enc, x=240, y=60, w=920, h=640, generic=False)
+    _add_standard_meta_params(enc)
+    enc_b64, enc_len, enc_csum = build_multiencoder_vst3_state(
+        active_stems or [{"azimuth": 0.0, "elevation": 0.0, "gain_db": 0.0, "muted": False}],
+        osc_port=multiencoder_osc_port,
+        order=enc_order,
+    )
+    _add_custom_data(enc, "VST3ComponentState", enc_b64)
+    _add_custom_data(enc, "VST3ComponentStateCheckSum", str(enc_csum))
+    _add_custom_data(enc, "VST3ComponentStateSize", str(enc_len))
+
+    for ch in range(min(enc_channels, ALLRA_IO_CHANNELS)):
+        _add_link(group, MULTIENCODER_MODULE_UID, ch, ALLRA_MODULE_UID, ch)
+
+    # 2. Soundbed Audio File Players -> MultiGain -> optional SceneRotator -> AllRADecoder
+    for idx, bed in enumerate(bed_specs):
+        wav_raw = bed.get("wav_path")
+        if not wav_raw:
+            continue
+        bed_ch = max(1, int(bed.get("channels") or 2))
+        player_ch = select_player_channel_count(bed_ch)
+        player_uid = f"UID_{BED_PLAYER_UID_BASE + idx}"
+        gain_uid = f"UID_{BED_GAIN_UID_BASE + idx}"
+        rot_uid = f"UID_{BED_ROTATOR_UID_BASE + idx}"
+        pos_y = -60 - idx * 170
+
+        _add_audio_player_node(
+            group=group,
+            uid=player_uid,
+            display_name=str(bed["player_name"]),
+            wav_path=Path(wav_raw),
+            player_channels=player_ch,
+            loop_mode=bed.get("loop_mode", LoopMode.LOOP),
+            pos_x=-580,
+            pos_y=pos_y,
+        )
+
+        lin_gain = _db_to_linear_gain(float(bed.get("gain_db", 0.0)), bool(bed.get("muted")))
+        gain_size = _add_multigain_node(
+            group=group,
+            uid=gain_uid,
+            display_name=str(bed["gain_name"]),
+            channels=bed_ch,
+            linear_gain=lin_gain,
+            pos_x=-340,
+            pos_y=pos_y,
+        )
+        wired_bed_ch = min(bed_ch, gain_size, ALLRA_IO_CHANNELS)
+        for ch in range(wired_bed_ch):
+            _add_link(group, player_uid, ch, gain_uid, ch)
+
+        if bed_ch >= 4:
+            rot = ET.SubElement(
+                group,
+                "Bidule",
+                {
+                    "id": rot_uid,
+                    "type": SCENEROTATOR_VST3_TYPE,
+                    "displayName": SCENEROTATOR_DISPLAY_NAME,
+                    "processingMode": "process",
+                },
+            )
+            ET.SubElement(rot, "Geometry", {"x": "-120", "y": str(pos_y), "w": "0", "h": "0"})
+            _add_channel_config(rot, num_in=ALLRA_IO_CHANNELS, num_out=ALLRA_IO_CHANNELS)
+            _add_gui(rot, x=480, y=140, w=560, h=380, generic=False)
+            _add_standard_meta_params(rot)
+            rot_b64, rot_len, rot_csum = build_scenerotator_vst3_state(
+                yaw_deg=float(bed.get("yaw_deg", 0.0)),
+                osc_port=int(bed.get("rotator_port", 9004 + idx)),
+            )
+            _add_custom_data(rot, "VST3ComponentState", rot_b64)
+            _add_custom_data(rot, "VST3ComponentStateCheckSum", str(rot_csum))
+            _add_custom_data(rot, "VST3ComponentStateSize", str(rot_len))
+
+            for ch in range(wired_bed_ch):
+                _add_link(group, gain_uid, ch, rot_uid, ch)
+                _add_link(group, rot_uid, ch, ALLRA_MODULE_UID, ch)
+        else:
+            # Non-Ambisonic stereo/mono bed feeds omni W channel(s) directly into decoder.
+            for ch in range(wired_bed_ch):
+                _add_link(group, gain_uid, ch, ALLRA_MODULE_UID, 0)
+
+    # 3. IEM AllRADecoder VST3 -> Output Device (skipping imaginary speakers)
+    _build_allra_node(group, layout, effective_order, AllraPluginFormat.VST3)
+    required_out = layout.max_channel + safe_offset
+    device_in_count = _build_output_device_node(
+        group, device_preset, custom_device_name, required_out
+    )
+    if device_in_count > 0:
+        for ch_one_based in layout.real_channels:
+            src_ch = ch_one_based - 1
+            dst_ch = src_ch + safe_offset
+            if src_ch < 0 or src_ch >= ALLRA_IO_CHANNELS or dst_ch >= device_in_count:
+                continue
+            _add_link(group, ALLRA_MODULE_UID, src_ch, OUTPUT_DEVICE_UID, dst_ch)
+
+    ET.indent(board, space="\t")
+    xml_bytes = ET.tostring(board, encoding="ISO-8859-1", xml_declaration=False)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    with output_path.open("wb") as fh:
+        fh.write(BIDULE_XML_DECLARATION.encode("ascii"))
+        fh.write(xml_bytes)
+
+    return output_path

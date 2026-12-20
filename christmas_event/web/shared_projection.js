@@ -16,9 +16,23 @@ const KIND_INDEX_MAP = Object.freeze({
     music_box: 3,
     winter_wind: 4,
     choir_pad: 5,
+    orb: 6,
+    diamond: 7,
+    wave: 8,
+    sunburst: 9,
 });
 
-const MAX_OBJECTS = 6;
+const THEME_INDEX_MAP = Object.freeze({
+    christmas_eve: 0,
+    cosmic_nebula: 1,
+    forest_fireflies: 2,
+    ocean_abyss: 3,
+    neon_horizon: 4,
+    minimal_studio: 5,
+});
+
+const MAX_OBJECTS = 8;
+const ICON_ATLAS_SLOT_PX = 128;
 const TRAIL_POINTS_PER_OBJECT = 6;
 const TRAIL_MIN_MOVE_DEG = 0.8;
 const WS_RECONNECT_DELAY_MS = 1000;
@@ -34,7 +48,7 @@ void main() {
 const FRAGMENT_SHADER_SRC = `#version 300 es
 precision highp float;
 
-#define MAX_OBJECTS 6
+#define MAX_OBJECTS 8
 #define TRAIL_LEN 6
 #define PI 3.14159265359
 #define TWO_PI 6.28318530718
@@ -77,6 +91,14 @@ uniform vec4 u_objPosKind[MAX_OBJECTS];     // (lonRad, latRad, kindIdx, energy)
 uniform vec4 u_objColorActive[MAX_OBJECTS]; // (r, g, b, isActive)
 uniform vec2 u_trails[MAX_OBJECTS * TRAIL_LEN]; // (lonRad, latRad)
 uniform vec4 u_cursorInfo;                  // (lonRad, latRad, visible, grabbedIdx)
+
+uniform int u_themeId;
+uniform vec3 u_themePrimary;
+uniform vec3 u_themeSecondary;
+uniform vec3 u_themeBgTint;
+
+uniform sampler2D u_iconAtlas;
+uniform float u_objCustomSlot[MAX_OBJECTS];
 
 uniform sampler2D u_videoTex;
 uniform float u_videoActive;
@@ -143,85 +165,149 @@ float angularDiff(float a, float b) {
     return mod(a - b + PI, TWO_PI) - PI;
 }
 
-vec3 renderChristmasEnvironment(vec3 dir, float lon, float lat, bool isFloor) {
-    // Deep winter night sky gradient transitioning to moonlit snow ground.
-    float horizonBlend = smoothstep(-0.32, 0.42, lat);
-    vec3 groundCol = vec3(0.04, 0.07, 0.14);
-    vec3 horizonCol = vec3(0.06, 0.14, 0.28);
-    vec3 zenithCol = vec3(0.012, 0.024, 0.07);
-    vec3 col = mix(horizonCol, zenithCol, smoothstep(0.0, 0.65, max(lat, 0.0)));
-    if (isFloor || lat < -0.15) {
-        col = mix(groundCol, col, smoothstep(-0.45, -0.10, lat));
+vec3 renderThemedEnvironment(vec3 dir, float lon, float lat, bool isFloor) {
+    vec3 col = u_themeBgTint * (isFloor ? 0.55 : mix(1.0, 0.35, smoothstep(0.0, 0.72, max(lat, 0.0))));
+
+    // Theme 0: Christmas Winter Eve (stars, aurora, pine silhouette, falling snow)
+    if (u_themeId == 0) {
+        vec3 groundCol = u_themeBgTint * 0.45;
+        vec3 zenithCol = u_themeBgTint * 0.28;
+        col = mix(u_themeBgTint, zenithCol, smoothstep(0.0, 0.65, max(lat, 0.0)));
+        if (isFloor || lat < -0.15) {
+            col = mix(groundCol, col, smoothstep(-0.45, -0.10, lat));
+        }
+        if (lat > -0.05) {
+            vec2 starGrid = vec2(lon / TWO_PI * 140.0, lat / PI * 70.0);
+            vec2 cell = floor(starGrid);
+            vec2 f = fract(starGrid) - 0.5;
+            float rnd = hash21(cell);
+            if (rnd > 0.86) {
+                vec2 offset = vec2(hash21(cell + 13.7), hash21(cell + 29.3)) - 0.5;
+                float d = length(f - offset * 0.55);
+                float twinkle = 0.6 + 0.4 * sin(u_time * (1.8 + rnd * 3.0) + rnd * 40.0);
+                col += vec3(0.85, 0.92, 1.0) * smoothstep(0.14, 0.0, d) * twinkle * smoothstep(-0.04, 0.18, lat) * 0.85;
+            }
+        }
+        if (u_auroraIntensity > 0.01 && lat > -0.05) {
+            float wave1 = sin(lon * 3.0 + u_time * 0.22 + fbm(vec2(lon * 2.0, u_time * 0.09)) * 2.4);
+            float band1 = exp(-pow((lat - (0.30 + 0.09 * wave1)) * 7.5, 2.0));
+            float wave2 = cos(lon * 2.0 - u_time * 0.17 + 1.2);
+            float band2 = exp(-pow((lat - (0.42 + 0.07 * wave2)) * 8.5, 2.0));
+            float shimmer = 0.55 + 0.45 * fbm(vec2(lon * 5.0 + u_time * 0.15, lat * 4.0));
+            col += (u_themePrimary * band1 + u_themeSecondary * band2) * shimmer * u_auroraIntensity * 0.6;
+        }
+        if (!isFloor && lat > -0.34 && lat < 0.04) {
+            float treeFreq = lon * 24.0;
+            float treeIdx = floor(treeFreq);
+            float treePhase = fract(treeFreq) - 0.5;
+            float treeHeight = -0.18 + 0.11 * hash21(vec2(treeIdx, 7.1));
+            float coneWidth = max(0.0, (treeHeight - lat) * 1.9);
+            float inTree = step(abs(treePhase), coneWidth) * step(lat, treeHeight);
+            col = mix(col, vec3(0.018, 0.045, 0.055), inTree * 0.85);
+        }
+        if (isFloor) {
+            float frost = fbm(vec2(lon * 3.0, lat * 6.0) + u_time * 0.03);
+            col += u_themePrimary * frost * 0.14;
+        }
+        if (u_snowIntensity > 0.01) {
+            float snowAcc = 0.0;
+            for (int layer = 0; layer < 3; layer++) {
+                float fl = float(layer);
+                float drift = sin(u_time * 0.5 + fl * 2.1 + lat * 4.0) * 0.35;
+                vec2 p = vec2((lon / TWO_PI) * (28.0 + fl * 18.0) + drift, (lat / PI) * (14.0 + fl * 9.0) + u_time * (0.55 + fl * 0.28));
+                vec2 cell = floor(p);
+                vec2 f = fract(p) - 0.5;
+                if (hash21(cell + fl * 17.3) > 0.52) {
+                    vec2 jitter = (vec2(hash21(cell + 3.1), hash21(cell + 9.7)) - 0.5) * 0.65;
+                    snowAcc += smoothstep(0.14 - fl * 0.025, 0.0, length(f - jitter)) * (0.65 - fl * 0.15);
+                }
+            }
+            col += vec3(0.88, 0.94, 1.0) * snowAcc * u_snowIntensity * 0.75;
+        }
+        return col;
     }
 
-    // Subtle twinkling stars on upper walls.
-    if (lat > -0.05) {
-        vec2 starGrid = vec2(lon / TWO_PI * 140.0, lat / PI * 70.0);
+    // Theme 1: Cosmic Nebula (deep space, swirling nebulae, twinkling starfield)
+    if (u_themeId == 1) {
+        float neb1 = fbm(vec2(lon * 2.5 + u_time * 0.03, lat * 3.2 - u_time * 0.02));
+        float neb2 = fbm(vec2(lon * 4.0 - u_time * 0.04, lat * 2.8 + 3.7));
+        float cloud = smoothstep(0.30, 0.85, neb1) * u_auroraIntensity;
+        col += u_themePrimary * cloud * 0.55 + u_themeSecondary * smoothstep(0.38, 0.92, neb2) * u_auroraIntensity * 0.5;
+        vec2 starGrid = vec2(lon / TWO_PI * 170.0, lat / PI * 90.0);
         vec2 cell = floor(starGrid);
         vec2 f = fract(starGrid) - 0.5;
         float rnd = hash21(cell);
-        if (rnd > 0.86) {
-            vec2 offset = vec2(hash21(cell + 13.7), hash21(cell + 29.3)) - 0.5;
-            float d = length(f - offset * 0.55);
-            float twinkle = 0.6 + 0.4 * sin(u_time * (1.8 + rnd * 3.0) + rnd * 40.0);
-            float star = smoothstep(0.14, 0.0, d) * twinkle * smoothstep(-0.04, 0.18, lat);
-            col += vec3(0.85, 0.92, 1.0) * star * 0.85;
+        if (rnd > 0.82) {
+            float tw = 0.55 + 0.45 * sin(u_time * (1.5 + rnd * 3.5) + rnd * 60.0);
+            col += mix(vec3(1.0), u_themeSecondary, 0.35) * smoothstep(0.14, 0.0, length(f)) * tw * u_snowIntensity * 1.1;
         }
+        return col;
     }
 
-    // Undulating aurora borealis ribbons across the upper hemisphere.
-    if (u_auroraIntensity > 0.01 && lat > -0.05) {
-        float wave1 = sin(lon * 3.0 + u_time * 0.22 + fbm(vec2(lon * 2.0, u_time * 0.09)) * 2.4);
-        float band1 = exp(-pow((lat - (0.30 + 0.09 * wave1)) * 7.5, 2.0));
-        float wave2 = cos(lon * 2.0 - u_time * 0.17 + 1.2);
-        float band2 = exp(-pow((lat - (0.42 + 0.07 * wave2)) * 8.5, 2.0));
-        float shimmer = 0.55 + 0.45 * fbm(vec2(lon * 5.0 + u_time * 0.15, lat * 4.0));
-        vec3 auroraA = vec3(0.08, 0.82, 0.55) * band1;
-        vec3 auroraB = vec3(0.38, 0.28, 0.88) * band2;
-        col += (auroraA + auroraB) * shimmer * u_auroraIntensity * 0.55;
-    }
-
-    // Distant snowy pine forest silhouette along the lower wall perimeter.
-    if (!isFloor && lat > -0.34 && lat < 0.04) {
-        float treeFreq = lon * 24.0;
-        float treeIdx = floor(treeFreq);
-        float treePhase = fract(treeFreq) - 0.5;
-        float treeHeight = -0.18 + 0.11 * hash21(vec2(treeIdx, 7.1));
-        float coneWidth = max(0.0, (treeHeight - lat) * 1.9);
-        float inTree = step(abs(treePhase), coneWidth) * step(lat, treeHeight);
-        vec3 pineCol = vec3(0.018, 0.045, 0.055);
-        col = mix(col, pineCol, inTree * 0.85);
-    }
-
-    // Gentle moonlit frost ripples on the floor.
-    if (isFloor) {
-        float frost = fbm(vec2(lon * 3.0, lat * 6.0) + u_time * 0.03);
-        col += vec3(0.06, 0.11, 0.20) * frost * 0.55;
-    }
-
-    // Multi-layer 3D falling snow wrapping seamlessly around all 8 walls and floor.
-    if (u_snowIntensity > 0.01) {
-        float snowAcc = 0.0;
-        for (int layer = 0; layer < 3; layer++) {
-            float fl = float(layer);
-            float scaleX = 28.0 + fl * 18.0;
-            float scaleY = 14.0 + fl * 9.0;
-            float speed = 0.55 + fl * 0.28;
-            float drift = sin(u_time * 0.5 + fl * 2.1 + lat * 4.0) * 0.35;
-            vec2 p = vec2((lon / TWO_PI) * scaleX + drift, (lat / PI) * scaleY + u_time * speed);
-            vec2 cell = floor(p);
-            vec2 f = fract(p) - 0.5;
-            float h = hash21(cell + fl * 17.3);
-            if (h > 0.52) {
-                vec2 jitter = (vec2(hash21(cell + 3.1), hash21(cell + 9.7)) - 0.5) * 0.65;
-                float r = length(f - jitter);
-                float radius = (0.14 - fl * 0.025);
-                snowAcc += smoothstep(radius, 0.0, r) * (0.65 - fl * 0.15);
+    // Theme 2: Enchanted Forest (misty canopy silhouettes + drifting fireflies)
+    if (u_themeId == 2) {
+        float mist = fbm(vec2(lon * 2.2 + u_time * 0.05, lat * 4.0)) * smoothstep(0.55, -0.35, lat);
+        col += u_themeSecondary * mist * u_auroraIntensity * 0.42;
+        if (!isFloor && lat < 0.14) {
+            float trunks = sin(lon * 22.0 + sin(lon * 5.0) * 0.6);
+            float inTrunk = smoothstep(0.76, 0.86, trunks) * smoothstep(0.14, -0.05, lat);
+            col = mix(col, vec3(0.01, 0.03, 0.02), inTrunk * 0.78);
+        }
+        if (u_snowIntensity > 0.01) {
+            for (int layer = 0; layer < 2; layer++) {
+                float fl = float(layer);
+                vec2 p = vec2((lon / TWO_PI) * (20.0 + fl * 12.0) + sin(u_time * 0.3 + fl) * 0.6, (lat / PI) * (10.0 + fl * 6.0) - u_time * (0.09 + fl * 0.06));
+                vec2 cell = floor(p);
+                vec2 f = fract(p) - 0.5;
+                float rnd = hash21(cell + fl * 11.7);
+                if (rnd > 0.65) {
+                    vec2 jitter = (vec2(hash21(cell + 5.1), hash21(cell + 8.3)) - 0.5) * 0.55;
+                    float glow = smoothstep(0.20, 0.0, length(f - jitter)) * (0.5 + 0.5 * sin(u_time * 3.0 + rnd * 25.0));
+                    col += u_themePrimary * glow * u_snowIntensity * 1.1;
+                }
             }
         }
-        col += vec3(0.88, 0.94, 1.0) * snowAcc * u_snowIntensity * 0.75;
+        return col;
     }
 
+    // Theme 3: Bioluminescent Ocean (underwater caustics + rising bubbles)
+    if (u_themeId == 3) {
+        float c1 = sin(lon * 9.0 + u_time * 0.6 + fbm(vec2(lon * 3.0, lat * 4.0 + u_time * 0.2)) * 3.0);
+        float c2 = cos(lat * 11.0 - u_time * 0.5 + c1 * 0.7);
+        float caustic = pow(max(0.0, c1 * c2), 2.0) * smoothstep(-0.5, 0.6, lat + 0.25);
+        col += mix(u_themeSecondary, u_themePrimary, 0.5 + 0.5 * sin(u_time * 0.4 + lon)) * caustic * u_auroraIntensity * 0.6;
+        if (u_snowIntensity > 0.01) {
+            vec2 p = vec2((lon / TWO_PI) * 32.0 + sin(u_time * 0.8 + lat * 6.0) * 0.25, (lat / PI) * 16.0 - u_time * 0.45);
+            vec2 cell = floor(p);
+            vec2 f = fract(p) - 0.5;
+            if (hash21(cell) > 0.68) {
+                float d = length(f);
+                float ring = exp(-pow((d - 0.14) * 32.0, 2.0));
+                col += u_themePrimary * ring * u_snowIntensity * 0.75;
+            }
+        }
+        return col;
+    }
+
+    // Theme 4: Neon Synth Grid (perspective horizon lines + glowing retro sunband)
+    if (u_themeId == 4) {
+        float horiz = exp(-abs(lat) * 16.0);
+        col += mix(u_themePrimary, u_themeSecondary, 0.5 + 0.5 * sin(lon)) * horiz * u_auroraIntensity * 0.9;
+        float gridX = abs(fract((lon / TWO_PI) * 32.0) - 0.5);
+        float gridY = abs(fract((lat / PI) * 18.0 + u_time * 0.25) - 0.5);
+        float line = smoothstep(0.06, 0.015, min(gridX, gridY));
+        float gridMask = isFloor ? 1.0 : smoothstep(0.08, -0.22, lat);
+        col += u_themeSecondary * line * gridMask * u_auroraIntensity * 0.75;
+        float spark = smoothstep(0.88, 1.0, hash21(floor(vec2(lon * 18.0, lat * 12.0 - u_time * 2.0))));
+        col += u_themePrimary * spark * u_snowIntensity * 0.55;
+        return col;
+    }
+
+    // Theme 5: Minimal Dark Studio (clean dark field, subtle horizon ring, faint dust motes)
+    float ring = exp(-abs(lat) * 36.0);
+    col += u_themePrimary * ring * u_auroraIntensity * 0.65;
+    float motes = smoothstep(0.95, 1.0, hash21(floor(vec2((lon / TWO_PI) * 80.0, (lat / PI) * 40.0 + u_time * 0.15))));
+    col += u_themeSecondary * motes * u_snowIntensity * 0.35;
     return col;
 }
 
@@ -271,12 +357,39 @@ vec3 renderObjectEmblem(vec2 p, int kind, vec3 baseCol, float energy, float isGr
         float swirl = smoothstep(0.25, 0.95, spiral) * exp(-r * 7.0);
         float core = smoothstep(0.035, 0.0, r);
         col += baseCol * (swirl * 1.15 + core * 0.85);
-    } else {
+    } else if (kind == 5) {
         // Angelic Choir Pad: ethereal concentric halo rings & soft aura.
         float halo = exp(-pow((r - 0.085) * 48.0, 2.0)) * (0.7 + 0.3 * sin(u_time * 2.0));
         float innerHalo = exp(-pow((r - 0.045) * 60.0, 2.0));
         float core = smoothstep(0.032, 0.0, r);
         col += baseCol * (halo + innerHalo * 0.9) + vec3(1.0, 0.95, 1.0) * core * 0.9;
+    } else if (kind == 6) {
+        // Glowing Orb: smooth pulsing sphere with crisp rim.
+        float orb = smoothstep(0.088, 0.02, r);
+        float rim = exp(-pow((r - 0.088) * 55.0, 2.0));
+        col += baseCol * (orb * 0.95 + rim * 1.1) + vec3(1.0) * smoothstep(0.032, 0.0, r) * 0.8;
+    } else if (kind == 7) {
+        // Crystal Diamond: rotating diamond facet with bright center.
+        float ca = cos(u_time * 0.55);
+        float sa = sin(u_time * 0.55);
+        vec2 rp = vec2(ca * p.x - sa * p.y, sa * p.x + ca * p.y);
+        float dDiam = abs(rp.x) + abs(rp.y);
+        float fill = smoothstep(0.105, 0.035, dDiam);
+        float edge = exp(-pow((dDiam - 0.095) * 65.0, 2.0));
+        col += baseCol * (fill * 0.85 + edge * 1.1) + vec3(1.0) * smoothstep(0.025, 0.0, r) * 0.8;
+    } else if (kind == 8) {
+        // Acoustic Wave: concentric radiating sound ripples.
+        float rings = 0.0;
+        for (int k = 0; k < 3; k++) {
+            float phase = fract(u_time * 0.55 + float(k) * 0.333);
+            rings += exp(-pow((r - phase * 0.16) * 52.0, 2.0)) * (1.0 - phase);
+        }
+        col += baseCol * (rings * 1.1 + smoothstep(0.032, 0.0, r) * 1.1);
+    } else {
+        // Radial Sunburst: vibrant spinning star rays.
+        float rays = pow(abs(cos(angle * 6.0 - u_time * 1.2)), 6.0) * exp(-r * 8.0);
+        float core = smoothstep(0.052, 0.01, r);
+        col += baseCol * (rays * 1.3 + core * 1.1) + vec3(1.0, 0.96, 0.85) * smoothstep(0.024, 0.0, r) * 0.9;
     }
 
     // Highlight ring when grabbed by the controller.
@@ -321,7 +434,25 @@ vec3 renderObjectsAndCursor(vec3 dir) {
         vec2 localXY = vec2(dot(dir, tRight), dot(dir, tUp)) / max(cosAng, 0.25);
 
         float isGrabbed = (abs(u_cursorInfo.w - float(i)) < 0.25) ? 1.0 : 0.0;
-        acc += renderObjectEmblem(localXY, int(info.z + 0.5), colAct.rgb, info.w, isGrabbed);
+        float customSlot = u_objCustomSlot[i];
+        if (customSlot >= -0.25) {
+            float r = length(localXY);
+            float glow = exp(-r * 6.5) * (0.45 + 0.4 * info.w);
+            acc += colAct.rgb * glow;
+            if (abs(localXY.x) <= 0.13 && abs(localXY.y) <= 0.13) {
+                float uSlot = (customSlot + (localXY.x / 0.26 + 0.5)) / float(MAX_OBJECTS);
+                float vSlot = 0.5 - localXY.y / 0.26;
+                vec4 iconTex = texture(u_iconAtlas, vec2(uSlot, vSlot));
+                acc += iconTex.rgb * iconTex.a * (0.9 + 0.35 * info.w) * colAct.a;
+            }
+            if (isGrabbed > 0.5) {
+                float grabPulse = 0.155 + 0.015 * sin(u_time * 8.0);
+                float grabRing = exp(-pow((r - grabPulse) * 65.0, 2.0));
+                acc += vec3(1.0, 0.92, 0.45) * grabRing * 1.4;
+            }
+        } else {
+            acc += renderObjectEmblem(localXY, int(info.z + 0.5), colAct.rgb, info.w, isGrabbed);
+        }
     }
 
     // Render live controller reticle across walls & floor.
@@ -465,7 +596,7 @@ void main() {
             }
             outCol = vidCol * surfaceAlpha * (1.0 - u_blackout);
         } else {
-            vec3 env = renderChristmasEnvironment(rayDir, lon, lat, isFloor);
+            vec3 env = renderThemedEnvironment(rayDir, lon, lat, isFloor);
             vec3 objs = renderObjectsAndCursor(rayDir);
             outCol = (env + objs) * surfaceAlpha * (1.0 - u_blackout);
         }
@@ -558,8 +689,39 @@ export class ProjectorRenderer {
         this.program = createProgram(gl, VERTEX_SHADER_SRC, FRAGMENT_SHADER_SRC);
         this._initQuadGeometry();
         this._initVideoTexture();
+        this._initIconAtlasTexture();
         this._cacheUniformLocations();
         this._uploadStaticCalibration();
+    }
+
+    _initIconAtlasTexture() {
+        const gl = this.gl;
+        const tex = gl.createTexture();
+        gl.bindTexture(gl.TEXTURE_2D, tex);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+        gl.texImage2D(
+            gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0,
+            gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([0, 0, 0, 0])
+        );
+        this.iconAtlasTex = tex;
+        this.lastAtlasVersion = -1;
+    }
+
+    _uploadIconAtlasIfNeeded(iconAtlas) {
+        if (!iconAtlas || iconAtlas.version === this.lastAtlasVersion) {
+            return;
+        }
+        const gl = this.gl;
+        gl.activeTexture(gl.TEXTURE1);
+        gl.bindTexture(gl.TEXTURE_2D, this.iconAtlasTex);
+        gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+        gl.texImage2D(
+            gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, iconAtlas.canvas
+        );
+        this.lastAtlasVersion = iconAtlas.version;
     }
 
     _initVideoTexture() {
@@ -623,6 +785,8 @@ export class ProjectorRenderer {
             "u_snowIntensity", "u_auroraIntensity", "u_blackout",
             "u_roomYawOffsetRad", "u_azimuthSign", "u_showWireframe",
             "u_objPosKind", "u_objColorActive", "u_trails", "u_cursorInfo",
+            "u_themeId", "u_themePrimary", "u_themeSecondary", "u_themeBgTint",
+            "u_iconAtlas", "u_objCustomSlot",
             "u_videoTex", "u_videoActive", "u_videoStereoMode",
             "u_videoYawOffsetRad", "u_videoOverlayObjects",
         ];
@@ -677,7 +841,7 @@ export class ProjectorRenderer {
         this._uploadStaticCalibration();
     }
 
-    render(timeSec, stateSnapshot, trailHistory, videoEl = null) {
+    render(timeSec, stateSnapshot, trailHistory, videoEl = null, iconAtlas = null) {
         const gl = this.gl;
         const w = this.canvas.width;
         const h = this.canvas.height;
@@ -688,6 +852,11 @@ export class ProjectorRenderer {
         gl.viewport(0, 0, w, h);
         gl.useProgram(this.program);
         gl.bindVertexArray(this.vao);
+
+        this._uploadIconAtlasIfNeeded(iconAtlas);
+        gl.activeTexture(gl.TEXTURE1);
+        gl.bindTexture(gl.TEXTURE_2D, this.iconAtlasTex);
+        gl.uniform1i(this.uniforms.u_iconAtlas, 1);
 
         const videoState = stateSnapshot.video || null;
         const videoMode = Boolean(
@@ -721,9 +890,19 @@ export class ProjectorRenderer {
         const showWire = Boolean(this.showWireframe || scene.show_wireframe);
         gl.uniform1f(this.uniforms.u_showWireframe, showWire ? 1.0 : 0.0);
 
+        const themeId = THEME_INDEX_MAP[scene.theme] ?? 0;
+        const themePri = hexToRgbNormalized(scene.theme_primary_color || "#14D18C");
+        const themeSec = hexToRgbNormalized(scene.theme_secondary_color || "#6147E0");
+        const themeBg = hexToRgbNormalized(scene.theme_bg_tint || "#0F2447");
+        gl.uniform1i(this.uniforms.u_themeId, themeId);
+        gl.uniform3f(this.uniforms.u_themePrimary, themePri[0], themePri[1], themePri[2]);
+        gl.uniform3f(this.uniforms.u_themeSecondary, themeSec[0], themeSec[1], themeSec[2]);
+        gl.uniform3f(this.uniforms.u_themeBgTint, themeBg[0], themeBg[1], themeBg[2]);
+
         const posKindArr = new Float32Array(MAX_OBJECTS * 4);
         const colActArr = new Float32Array(MAX_OBJECTS * 4);
         const trailArr = new Float32Array(MAX_OBJECTS * TRAIL_POINTS_PER_OBJECT * 2);
+        const customSlotArr = new Float32Array(MAX_OBJECTS).fill(-1.0);
 
         const objects = stateSnapshot.objects || [];
         let grabbedIdx = -1.0;
@@ -749,6 +928,9 @@ export class ProjectorRenderer {
             colActArr[i * 4 + 1] = rgb[1];
             colActArr[i * 4 + 2] = rgb[2];
             colActArr[i * 4 + 3] = obj.muted ? 0.12 : 1.0;
+            if (iconAtlas && obj.custom_icon_url) {
+                customSlotArr[i] = iconAtlas.getSlotForObject(i, obj.custom_icon_url);
+            }
 
             const history = trailHistory.get(obj.id) || [];
             for (let t = 0; t < TRAIL_POINTS_PER_OBJECT; t++) {
@@ -767,6 +949,7 @@ export class ProjectorRenderer {
 
         gl.uniform4fv(this.uniforms.u_objPosKind, posKindArr);
         gl.uniform4fv(this.uniforms.u_objColorActive, colActArr);
+        gl.uniform1fv(this.uniforms.u_objCustomSlot, customSlotArr);
         gl.uniform2fv(this.uniforms.u_trails, trailArr);
         gl.uniform4f(
             this.uniforms.u_cursorInfo,
@@ -981,5 +1164,77 @@ export class SyncedVideoController {
                 video.playbackRate = 1.0;
             }
         }
+    }
+}
+
+
+export class IconAtlasManager {
+    /**
+     * Offscreen 1024x128 sprite atlas holding up to 8 uploaded custom object icons.
+     */
+    constructor() {
+        const canvas = document.createElement("canvas");
+        canvas.width = MAX_OBJECTS * ICON_ATLAS_SLOT_PX;
+        canvas.height = ICON_ATLAS_SLOT_PX;
+        this.canvas = canvas;
+        this.ctx = canvas.getContext("2d");
+        this.slotUrls = new Array(MAX_OBJECTS).fill("");
+        this.slotReady = new Array(MAX_OBJECTS).fill(false);
+        this.version = 0;
+    }
+
+    sync(objects) {
+        const list = objects || [];
+        for (let i = 0; i < MAX_OBJECTS; i++) {
+            const url = (list[i] && list[i].custom_icon_url) || "";
+            if (url === this.slotUrls[i]) {
+                continue;
+            }
+            this.slotUrls[i] = url;
+            this.slotReady[i] = false;
+            this.ctx.clearRect(i * ICON_ATLAS_SLOT_PX, 0, ICON_ATLAS_SLOT_PX, ICON_ATLAS_SLOT_PX);
+            if (!url) {
+                this.version += 1;
+                continue;
+            }
+            this._loadSlotImage(i, url);
+        }
+    }
+
+    _loadSlotImage(slotIdx, url) {
+        const img = new Image();
+        img.crossOrigin = "anonymous";
+        img.onload = () => {
+            if (this.slotUrls[slotIdx] !== url) {
+                return;
+            }
+            const x0 = slotIdx * ICON_ATLAS_SLOT_PX;
+            this.ctx.clearRect(x0, 0, ICON_ATLAS_SLOT_PX, ICON_ATLAS_SLOT_PX);
+            const pad = 8;
+            const box = ICON_ATLAS_SLOT_PX - pad * 2;
+            const scale = Math.min(box / Math.max(1, img.width), box / Math.max(1, img.height));
+            const dw = img.width * scale;
+            const dh = img.height * scale;
+            this.ctx.drawImage(
+                img,
+                x0 + (ICON_ATLAS_SLOT_PX - dw) * 0.5,
+                (ICON_ATLAS_SLOT_PX - dh) * 0.5,
+                dw,
+                dh
+            );
+            this.slotReady[slotIdx] = true;
+            this.version += 1;
+        };
+        img.src = url;
+    }
+
+    getSlotForObject(slotIdx, url) {
+        if (slotIdx < 0 || slotIdx >= MAX_OBJECTS) {
+            return -1.0;
+        }
+        if (this.slotUrls[slotIdx] === url && this.slotReady[slotIdx]) {
+            return slotIdx;
+        }
+        return -1.0;
     }
 }

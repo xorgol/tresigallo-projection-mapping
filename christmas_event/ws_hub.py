@@ -13,8 +13,10 @@ import time
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 from config import (
+    AUDIO_ROOT,
     AudioDevicePreset,
     AzimuthDirection,
+    BIDULE_MAX_LINEAR_GAIN,
     BIDULE_PLAYER_MODULE_BY_OBJECT,
     BIDULE_VIDEO_PLAYER_NAME,
     BiduleTransportAction,
@@ -25,11 +27,16 @@ from config import (
     DEFAULT_OSC_TARGET_IP,
     DEFAULT_ROOM_YAW_OFFSET_DEG,
     DEFAULT_SNOW_INTENSITY,
+    DEFAULT_SOUNDBED_SPECS,
     DEFAULT_SOUND_OBJECTS,
     DEFAULT_WS_PORT,
+    EXTRA_OBJECT_COLORS,
+    EXTRA_OBJECT_KINDS,
+    ICON_LABELS,
     LoopMode,
     MAX_ELEVATION_DEG,
     MAX_GAIN_DB,
+    MAX_SOUND_OBJECTS,
     MIN_ELEVATION_DEG,
     MIN_GAIN_DB,
     MuteState,
@@ -40,7 +47,10 @@ from config import (
     SIMULATION_DT,
     SoundObjectKind,
     StereoLayout,
+    THEME_PRESETS,
     VideoPrepStatus,
+    VisualTheme,
+    bidule_stem_module_name,
 )
 from osc_bridge import OscArg, OscSender
 
@@ -91,7 +101,7 @@ def angular_distance_deg(az1: float, el1: float, az2: float, el2: float) -> floa
 
 @dataclass
 class SoundObjectState:
-    """Live mutable state for a single Christmas sound object."""
+    """Live mutable state for a single spatialized sound object."""
 
     object_id: str
     channel: int
@@ -105,11 +115,17 @@ class SoundObjectState:
     mute_state: MuteState
     orbit_mode: OrbitMode
     orbit_speed_deg_s: float
+    audio_path: str = ""
+    audio_url: str = ""
+    audio_version: int = 1
+    custom_icon_url: str = ""
+    bidule_module: str = ""
     energy: float = 0.5
     dirty_osc: bool = True
 
     def to_dict(self) -> Dict[str, Any]:
         """Serialize object state for JSON transport."""
+        resolved_url = self.audio_url or (f"/audio/{self.audio_file}" if self.audio_file else "")
         return {
             "id": self.object_id,
             "channel": self.channel,
@@ -117,6 +133,11 @@ class SoundObjectState:
             "kind": self.kind.value,
             "color": self.color_hex,
             "audio_file": self.audio_file,
+            "audio_path": self.audio_path,
+            "audio_url": resolved_url,
+            "audio_version": self.audio_version,
+            "custom_icon_url": self.custom_icon_url,
+            "bidule_module": self.bidule_module or bidule_stem_module_name(self.channel),
             "azimuth": round(self.azimuth_deg, 3),
             "elevation": round(self.elevation_deg, 3),
             "gain_db": round(self.gain_db, 2),
@@ -125,6 +146,74 @@ class SoundObjectState:
             "orbit_speed": round(self.orbit_speed_deg_s, 2),
             "energy": round(self.energy, 3),
         }
+
+
+@dataclass
+class SoundbedState:
+    """Live mutable state for a background Ambisonic or stereo soundbed slot."""
+
+    bed_id: str
+    name: str
+    bidule_player_name: str
+    bidule_gain_name: str
+    rotator_osc_port: int
+    audio_file: str = ""
+    audio_path: str = ""
+    preview_url: str = ""
+    channels: int = 0
+    ambisonic_order: int = 0
+    duration_sec: float = 0.0
+    gain_db: float = -3.0
+    mute_state: MuteState = MuteState.ACTIVE
+    playing: bool = False
+    loop_mode: LoopMode = LoopMode.LOOP
+    yaw_deg: float = 0.0
+    audio_version: int = 1
+
+    def to_dict(self) -> Dict[str, Any]:
+        """Serialize soundbed state for JSON transport."""
+        return {
+            "id": self.bed_id,
+            "name": self.name,
+            "audio_file": self.audio_file,
+            "audio_path": self.audio_path,
+            "preview_url": self.preview_url,
+            "channels": self.channels,
+            "ambisonic_order": self.ambisonic_order,
+            "duration_sec": round(self.duration_sec, 2),
+            "gain_db": round(self.gain_db, 2),
+            "muted": self.mute_state == MuteState.MUTED,
+            "playing": self.playing,
+            "loop": self.loop_mode == LoopMode.LOOP,
+            "loop_mode": self.loop_mode.value,
+            "yaw_deg": round(self.yaw_deg, 1),
+            "audio_version": self.audio_version,
+            "bidule_player_name": self.bidule_player_name,
+            "bidule_gain_name": self.bidule_gain_name,
+            "rotator_osc_port": self.rotator_osc_port,
+        }
+
+
+BiduleGainOscMsg = Tuple[str, int, str, float]
+BiduleYawOscMsg = Tuple[str, int, float]
+
+
+def _db_to_linear_gain(gain_db: float, muted: bool) -> float:
+    if muted:
+        return 0.0
+    lin = math.pow(10.0, float(gain_db) / 20.0)
+    return max(0.0, min(BIDULE_MAX_LINEAR_GAIN, lin))
+
+
+def _sanitize_hex_color(raw: Any, fallback: str) -> str:
+    val = str(raw or "").strip()
+    if len(val) == 7 and val.startswith("#"):
+        try:
+            int(val[1:], 16)
+            return val.upper()
+        except ValueError:
+            return fallback
+    return fallback
 
 
 @dataclass
@@ -225,6 +314,7 @@ class EventStateStore:
         self._objects: Dict[str, SoundObjectState] = {}
         self._channel_map: Dict[int, str] = {}
         for spec in DEFAULT_SOUND_OBJECTS:
+            default_path = AUDIO_ROOT / spec.audio_file
             obj = SoundObjectState(
                 object_id=spec.object_id,
                 channel=spec.channel,
@@ -238,9 +328,23 @@ class EventStateStore:
                 mute_state=MuteState.ACTIVE,
                 orbit_mode=spec.initial_orbit_mode,
                 orbit_speed_deg_s=spec.default_orbit_speed_deg_s,
+                audio_path=str(default_path.resolve()) if default_path.exists() else "",
+                audio_url=f"/audio/{spec.audio_file}",
+                bidule_module=bidule_stem_module_name(spec.channel),
             )
             self._objects[spec.object_id] = obj
             self._channel_map[spec.channel] = spec.object_id
+
+        self._soundbeds: Dict[str, SoundbedState] = {}
+        for bspec in DEFAULT_SOUNDBED_SPECS:
+            self._soundbeds[bspec.bed_id] = SoundbedState(
+                bed_id=bspec.bed_id,
+                name=bspec.name,
+                bidule_player_name=bspec.bidule_player_name,
+                bidule_gain_name=bspec.bidule_gain_name,
+                rotator_osc_port=bspec.rotator_osc_port,
+                gain_db=bspec.initial_gain_db,
+            )
 
         self._cursor_visible = False
         self._cursor_azimuth_deg = 0.0
@@ -249,12 +353,20 @@ class EventStateStore:
         self._cursor_source = "none"
         self._cursor_last_active = 0.0
 
+        default_theme_cfg = THEME_PRESETS[VisualTheme.CHRISTMAS_EVE.value]
+        self._theme = VisualTheme.CHRISTMAS_EVE
+        self._theme_primary_color = default_theme_cfg["primary_color"]
+        self._theme_secondary_color = default_theme_cfg["secondary_color"]
+        self._theme_bg_tint = default_theme_cfg["bg_tint"]
         self._snow_intensity = DEFAULT_SNOW_INTENSITY
         self._aurora_intensity = DEFAULT_AURORA_INTENSITY
         self._blackout_mode = BlackoutMode.LIVE
         self._show_wireframe = False
         self._room_yaw_offset_deg = DEFAULT_ROOM_YAW_OFFSET_DEG
         self._azimuth_direction = AzimuthDirection.STANDARD_IEM
+
+        self._soundscape_bidule_path = ""
+        self._soundscape_bidule_launched = False
 
         self._video = VideoPlaybackState()
 
@@ -266,12 +378,18 @@ class EventStateStore:
         with self._lock:
             osc_ip, osc_port, osc_fmt = self._osc_sender.get_config()
             ordered_objs = sorted(self._objects.values(), key=lambda o: o.channel)
+            ordered_beds = [
+                self._soundbeds[spec.bed_id].to_dict()
+                for spec in DEFAULT_SOUNDBED_SPECS
+                if spec.bed_id in self._soundbeds
+            ]
             return {
                 "type": "state",
                 "version": self._state_version,
                 "ws_port": self._ws_port,
                 "server_time": round(self._sim_time, 3),
                 "objects": [obj.to_dict() for obj in ordered_objs],
+                "soundbeds": ordered_beds,
                 "cursor": {
                     "visible": self._cursor_visible,
                     "azimuth": round(self._cursor_azimuth_deg, 3),
@@ -280,12 +398,37 @@ class EventStateStore:
                     "source": self._cursor_source,
                 },
                 "scene": {
+                    "theme": self._theme.value,
+                    "theme_primary_color": self._theme_primary_color,
+                    "theme_secondary_color": self._theme_secondary_color,
+                    "theme_bg_tint": self._theme_bg_tint,
                     "snow_intensity": round(self._snow_intensity, 3),
                     "aurora_intensity": round(self._aurora_intensity, 3),
                     "blackout": self._blackout_mode == BlackoutMode.BLACKOUT,
                     "show_wireframe": self._show_wireframe,
                     "room_yaw_offset_deg": round(self._room_yaw_offset_deg, 2),
                     "azimuth_direction": self._azimuth_direction.value,
+                },
+                "themes": [
+                    {
+                        "id": key,
+                        "label": cfg["label"],
+                        "primary_color": cfg["primary_color"],
+                        "secondary_color": cfg["secondary_color"],
+                        "bg_tint": cfg["bg_tint"],
+                        "particles_label": cfg["particles_label"],
+                        "atmosphere_label": cfg["atmosphere_label"],
+                    }
+                    for key, cfg in THEME_PRESETS.items()
+                ],
+                "icons": [
+                    {"id": kind.value, "label": ICON_LABELS[kind]}
+                    for kind in SoundObjectKind
+                ],
+                "soundscape_bidule": {
+                    "path": self._soundscape_bidule_path,
+                    "name": Path(self._soundscape_bidule_path).name if self._soundscape_bidule_path else "",
+                    "launched": self._soundscape_bidule_launched,
                 },
                 "osc": {
                     "ip": osc_ip,
@@ -297,6 +440,160 @@ class EventStateStore:
                     {"id": key, "label": val["label"]}
                     for key, val in SCENE_PRESETS.items()
                 ],
+            }
+
+    def _rebuild_channel_map(self) -> None:
+        ordered = sorted(self._objects.values(), key=lambda o: o.channel)
+        self._channel_map = {}
+        for idx, obj in enumerate(ordered, start=1):
+            obj.channel = idx
+            obj.bidule_module = bidule_stem_module_name(idx)
+            self._channel_map[idx] = obj.object_id
+
+    def assign_object_audio(
+        self,
+        object_id: str,
+        audio_file: str,
+        audio_path: str,
+        audio_url: str,
+    ) -> bool:
+        """Replace a sound object's mono stem file and bump its audio_version."""
+        with self._lock:
+            obj = self._objects.get(object_id)
+            if obj is None:
+                return False
+            obj.audio_file = audio_file
+            obj.audio_path = audio_path
+            obj.audio_url = audio_url
+            obj.audio_version += 1
+            self._state_version += 1
+            return True
+
+    def assign_soundbed_audio(
+        self,
+        bed_id: str,
+        audio_file: str,
+        audio_path: str,
+        preview_url: str,
+        channels: int,
+        ambisonic_order: int,
+        duration_sec: float,
+    ) -> bool:
+        """Assign a new Ambisonic or stereo audio file to a soundbed slot."""
+        with self._lock:
+            bed = self._soundbeds.get(bed_id)
+            if bed is None:
+                return False
+            bed.audio_file = audio_file
+            bed.audio_path = audio_path
+            bed.preview_url = preview_url
+            bed.channels = int(channels)
+            bed.ambisonic_order = int(ambisonic_order)
+            bed.duration_sec = float(duration_sec)
+            bed.audio_version += 1
+            bed.playing = False
+            self._state_version += 1
+            return True
+
+    def apply_stem_pack(
+        self,
+        objects_data: List[Dict[str, Any]],
+        beds_data: List[Dict[str, Any]],
+    ) -> None:
+        """Atomically replace sound objects (and optionally soundbeds) with a loaded pack."""
+        with self._lock:
+            self._objects.clear()
+            self._channel_map.clear()
+            self._cursor_grabbed_id = None
+
+            for idx, entry in enumerate(objects_data[:MAX_SOUND_OBJECTS], start=1):
+                oid = str(entry["object_id"])
+                obj = SoundObjectState(
+                    object_id=oid,
+                    channel=idx,
+                    name=str(entry["name"]),
+                    kind=entry.get("kind", SoundObjectKind.ORB),
+                    color_hex=str(entry.get("color_hex", "#FFD166")),
+                    audio_file=str(entry.get("audio_file", "")),
+                    audio_path=str(entry.get("audio_path", "")),
+                    audio_url=str(entry.get("audio_url", "")),
+                    audio_version=idx + int(time.monotonic() * 10) % 1000,
+                    bidule_module=bidule_stem_module_name(idx),
+                    azimuth_deg=wrap_azimuth_deg(float(entry.get("azimuth_deg", 0.0))),
+                    elevation_deg=clamp(float(entry.get("elevation_deg", 0.0)), MIN_ELEVATION_DEG, MAX_ELEVATION_DEG),
+                    gain_db=clamp(float(entry.get("gain_db", 0.0)), MIN_GAIN_DB, MAX_GAIN_DB),
+                    mute_state=MuteState.ACTIVE,
+                    orbit_mode=entry.get("orbit_mode", OrbitMode.MANUAL),
+                    orbit_speed_deg_s=float(entry.get("orbit_speed_deg_s", 10.0)),
+                    dirty_osc=True,
+                )
+                self._objects[oid] = obj
+                self._channel_map[idx] = oid
+
+            for bdata in beds_data:
+                bed = self._soundbeds.get(str(bdata.get("bed_id", "")))
+                if bed is None:
+                    continue
+                bed.audio_file = str(bdata.get("audio_file", ""))
+                bed.audio_path = str(bdata.get("audio_path", ""))
+                bed.preview_url = str(bdata.get("preview_url", ""))
+                bed.channels = int(bdata.get("channels", 0))
+                bed.ambisonic_order = int(bdata.get("ambisonic_order", 0))
+                bed.duration_sec = float(bdata.get("duration_sec", 0.0))
+                bed.audio_version += 1
+                bed.playing = False
+
+            self._state_version += 1
+
+    def set_soundscape_bidule_info(self, bidule_path: Path, launched: bool) -> None:
+        """Record the last generated live soundscape .bidule path and launch status."""
+        with self._lock:
+            self._soundscape_bidule_path = str(bidule_path)
+            self._soundscape_bidule_launched = launched
+            self._state_version += 1
+
+    def get_soundscape_export_data(self) -> Dict[str, Any]:
+        """Return thread-safe stem, soundbed, and OSC port data for .bidule generation."""
+        with self._lock:
+            _, multi_osc_port, _ = self._osc_sender.get_config()
+            ordered_objs = sorted(self._objects.values(), key=lambda o: o.channel)
+            stems = [
+                {
+                    "object_id": o.object_id,
+                    "channel": o.channel,
+                    "wav_path": o.audio_path,
+                    "module_name": o.bidule_module or bidule_stem_module_name(o.channel),
+                    "azimuth": o.azimuth_deg,
+                    "elevation": o.elevation_deg,
+                    "gain_db": o.gain_db,
+                    "muted": o.mute_state == MuteState.MUTED,
+                }
+                for o in ordered_objs
+            ]
+            beds = [
+                {
+                    "bed_id": b.bed_id,
+                    "wav_path": b.audio_path,
+                    "channels": b.channels,
+                    "player_name": b.bidule_player_name,
+                    "gain_name": b.bidule_gain_name,
+                    "gain_db": b.gain_db,
+                    "muted": b.mute_state == MuteState.MUTED,
+                    "yaw_deg": b.yaw_deg,
+                    "rotator_port": b.rotator_osc_port,
+                    "loop_mode": b.loop_mode,
+                }
+                for b in self._soundbeds.values()
+            ]
+            return {
+                "stems": stems,
+                "beds": beds,
+                "multiencoder_osc_port": multi_osc_port,
+                "allra_layout_file": self._video.allra_layout_file,
+                "audio_device_preset": self._video.audio_device_preset.value,
+                "audio_device_custom": self._video.audio_device_custom,
+                "audio_channel_offset": self._video.audio_channel_offset,
+                "decoder_order": self._video.decoder_order,
             }
 
     def get_video_state_copy(self) -> Dict[str, Any]:
@@ -521,12 +818,18 @@ class EventStateStore:
 
         osc_to_send: List[Tuple[int, float, float, float, MuteState]] = []
         bidule_video_osc: List[BiduleVideoOscMsg] = []
+        bidule_gain_osc: List[BiduleGainOscMsg] = []
+        bidule_yaw_osc: List[BiduleYawOscMsg] = []
 
         with self._lock:
             if action == "move_object":
                 self._cmd_move_object(cmd)
             elif action == "update_object":
                 self._cmd_update_object(cmd)
+            elif action == "add_object":
+                self._cmd_add_object(cmd)
+            elif action == "remove_object":
+                self._cmd_remove_object(cmd)
             elif action == "solo_object":
                 self._cmd_solo_object(cmd)
             elif action == "set_cursor":
@@ -545,6 +848,12 @@ class EventStateStore:
                 self._cmd_update_osc(cmd)
             elif action == "bidule_transport":
                 self._cmd_bidule_transport(cmd)
+            elif action == "update_soundbed":
+                self._cmd_update_soundbed(cmd, bidule_gain_osc, bidule_yaw_osc)
+            elif action == "soundbed_transport":
+                self._cmd_soundbed_transport(cmd, bidule_video_osc)
+            elif action == "soundscape_master_transport":
+                self._cmd_soundscape_master_transport(cmd, bidule_video_osc)
             elif action == "set_playback_mode":
                 self._cmd_set_playback_mode(cmd, bidule_video_osc)
             elif action == "video_transport":
@@ -571,6 +880,10 @@ class EventStateStore:
         for ch, az, el, gain_db, mute in osc_to_send:
             self._osc_sender.send_object_parameters(ch, az, el, gain_db, mute)
         self._flush_bidule_video_osc(bidule_video_osc)
+        for ip, port, mod_name, lin_gain in bidule_gain_osc:
+            self._osc_sender.send_bidule_gain(ip, port, mod_name, lin_gain)
+        for ip, port, yaw_deg in bidule_yaw_osc:
+            self._osc_sender.send_scene_rotator_yaw(ip, port, yaw_deg)
 
         return {"ok": True, "state": self.get_snapshot()}
 
@@ -602,7 +915,59 @@ class EventStateStore:
             )
         if "orbit_speed" in cmd:
             obj.orbit_speed_deg_s = clamp(float(cmd["orbit_speed"]), -60.0, 60.0)
+        if "name" in cmd:
+            clean_name = str(cmd["name"]).strip()[:48]
+            if clean_name:
+                obj.name = clean_name
+        if "kind" in cmd:
+            obj.kind = _parse_enum(SoundObjectKind, cmd["kind"], obj.kind)
+        if "color" in cmd:
+            obj.color_hex = _sanitize_hex_color(cmd["color"], obj.color_hex)
+        if "custom_icon_url" in cmd:
+            obj.custom_icon_url = str(cmd["custom_icon_url"] or "").strip()
         obj.dirty_osc = True
+
+    def _cmd_add_object(self, cmd: Dict[str, Any]) -> None:
+        if len(self._objects) >= MAX_SOUND_OBJECTS:
+            return
+        next_ch = len(self._objects) + 1
+        extra_idx = max(0, next_ch - len(DEFAULT_SOUND_OBJECTS) - 1)
+        oid = f"custom_obj_{int(time.time() * 1000) % 1000000}_{next_ch}"
+        while oid in self._objects:
+            oid += "x"
+        color = EXTRA_OBJECT_COLORS[extra_idx % len(EXTRA_OBJECT_COLORS)]
+        kind = EXTRA_OBJECT_KINDS[extra_idx % len(EXTRA_OBJECT_KINDS)]
+        name = str(cmd.get("name", f"Sound Object {next_ch}")).strip()[:48] or f"Sound Object {next_ch}"
+        self._objects[oid] = SoundObjectState(
+            object_id=oid,
+            channel=next_ch,
+            name=name,
+            kind=kind,
+            color_hex=color,
+            audio_file="",
+            audio_path="",
+            audio_url="",
+            bidule_module=bidule_stem_module_name(next_ch),
+            azimuth_deg=wrap_azimuth_deg(next_ch * 45.0),
+            elevation_deg=8.0,
+            gain_db=0.0,
+            mute_state=MuteState.ACTIVE,
+            orbit_mode=OrbitMode.MANUAL,
+            orbit_speed_deg_s=10.0,
+            dirty_osc=True,
+        )
+        self._rebuild_channel_map()
+
+    def _cmd_remove_object(self, cmd: Dict[str, Any]) -> None:
+        if len(self._objects) <= 1:
+            return
+        obj_id = cmd.get("id")
+        if obj_id not in self._objects:
+            return
+        del self._objects[obj_id]
+        if self._cursor_grabbed_id == obj_id:
+            self._cursor_grabbed_id = None
+        self._rebuild_channel_map()
 
     def _cmd_solo_object(self, cmd: Dict[str, Any]) -> None:
         target_id = cmd.get("id")
@@ -673,6 +1038,33 @@ class EventStateStore:
         self._cursor_last_active = time.monotonic()
 
     def _cmd_update_scene(self, cmd: Dict[str, Any]) -> None:
+        if "theme" in cmd:
+            new_theme = _parse_enum(VisualTheme, cmd["theme"], self._theme)
+            if new_theme != self._theme:
+                self._theme = new_theme
+                preset = THEME_PRESETS[new_theme.value]
+                if "theme_primary_color" not in cmd:
+                    self._theme_primary_color = preset["primary_color"]
+                if "theme_secondary_color" not in cmd:
+                    self._theme_secondary_color = preset["secondary_color"]
+                if "theme_bg_tint" not in cmd:
+                    self._theme_bg_tint = preset["bg_tint"]
+                if "snow_intensity" not in cmd:
+                    self._snow_intensity = float(preset["default_particles"])
+                if "aurora_intensity" not in cmd:
+                    self._aurora_intensity = float(preset["default_atmosphere"])
+        if "theme_primary_color" in cmd:
+            self._theme_primary_color = _sanitize_hex_color(
+                cmd["theme_primary_color"], self._theme_primary_color
+            )
+        if "theme_secondary_color" in cmd:
+            self._theme_secondary_color = _sanitize_hex_color(
+                cmd["theme_secondary_color"], self._theme_secondary_color
+            )
+        if "theme_bg_tint" in cmd:
+            self._theme_bg_tint = _sanitize_hex_color(
+                cmd["theme_bg_tint"], self._theme_bg_tint
+            )
         if "snow_intensity" in cmd:
             self._snow_intensity = clamp(float(cmd["snow_intensity"]), 0.0, 1.0)
         if "aurora_intensity" in cmd:
@@ -739,9 +1131,76 @@ class EventStateStore:
             [target_id] if target_id in self._objects else list(self._objects.keys())
         )
         for obj_id in object_ids:
-            module_name = BIDULE_PLAYER_MODULE_BY_OBJECT.get(obj_id)
+            obj = self._objects[obj_id]
+            module_name = obj.bidule_module or BIDULE_PLAYER_MODULE_BY_OBJECT.get(obj_id)
             if module_name:
                 self._osc_sender.send_bidule_transport(module_name, playing)
+
+    def _cmd_update_soundbed(
+        self,
+        cmd: Dict[str, Any],
+        bidule_gain_osc: List[BiduleGainOscMsg],
+        bidule_yaw_osc: List[BiduleYawOscMsg],
+    ) -> None:
+        bed_id = str(cmd.get("id", "")).strip()
+        bed = self._soundbeds.get(bed_id)
+        if bed is None:
+            return
+
+        if "name" in cmd:
+            clean = str(cmd["name"]).strip()[:48]
+            if clean:
+                bed.name = clean
+        if "gain_db" in cmd:
+            bed.gain_db = clamp(float(cmd["gain_db"]), MIN_GAIN_DB, MAX_GAIN_DB)
+        if "muted" in cmd:
+            bed.mute_state = MuteState.MUTED if bool(cmd["muted"]) else MuteState.ACTIVE
+        if "loop" in cmd:
+            bed.loop_mode = LoopMode.LOOP if bool(cmd["loop"]) else LoopMode.ONCE
+        if "yaw_deg" in cmd:
+            bed.yaw_deg = wrap_azimuth_deg(float(cmd["yaw_deg"]))
+
+        ip = self._video.bidule_osc_ip
+        port = self._video.bidule_osc_port
+        if "gain_db" in cmd or "muted" in cmd:
+            lin = _db_to_linear_gain(bed.gain_db, bed.mute_state == MuteState.MUTED)
+            bidule_gain_osc.append((ip, port, bed.bidule_gain_name, lin))
+        if "yaw_deg" in cmd:
+            bidule_yaw_osc.append((ip, bed.rotator_osc_port, bed.yaw_deg))
+
+    def _cmd_soundbed_transport(
+        self,
+        cmd: Dict[str, Any],
+        bidule_osc: List[BiduleVideoOscMsg],
+    ) -> None:
+        target = str(cmd.get("id", "all")).strip()
+        action = _parse_enum(BiduleTransportAction, cmd.get("transport"), BiduleTransportAction.PLAY)
+        beds = (
+            [self._soundbeds[target]]
+            if target in self._soundbeds
+            else list(self._soundbeds.values())
+        )
+        ip = self._video.bidule_osc_ip
+        port = self._video.bidule_osc_port
+        for bed in beds:
+            bed.playing = action in (BiduleTransportAction.PLAY, BiduleTransportAction.RESTART)
+            bidule_osc.append((ip, port, bed.bidule_player_name, action, 0.0))
+
+    def _cmd_soundscape_master_transport(
+        self,
+        cmd: Dict[str, Any],
+        bidule_osc: List[BiduleVideoOscMsg],
+    ) -> None:
+        action = _parse_enum(BiduleTransportAction, cmd.get("transport"), BiduleTransportAction.PLAY)
+        ip = self._video.bidule_osc_ip
+        port = self._video.bidule_osc_port
+        playing = action in (BiduleTransportAction.PLAY, BiduleTransportAction.RESTART)
+        for bed in self._soundbeds.values():
+            bed.playing = playing
+            bidule_osc.append((ip, port, bed.bidule_player_name, action, 0.0))
+        for obj in self._objects.values():
+            mod = obj.bidule_module or bidule_stem_module_name(obj.channel)
+            bidule_osc.append((ip, port, mod, action, 0.0))
 
     def _cmd_set_playback_mode(
         self, cmd: Dict[str, Any], bidule_osc: List[BiduleVideoOscMsg]

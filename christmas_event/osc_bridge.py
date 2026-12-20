@@ -6,6 +6,7 @@ import threading
 from typing import Callable, List, Optional, Tuple, Union
 
 from config import (
+    BIDULE_MAX_LINEAR_GAIN,
     BiduleTransportAction,
     DEFAULT_OSC_IN_PORT,
     DEFAULT_OSC_OUT_PORT,
@@ -207,6 +208,26 @@ class OscSender:
         clamped_seek = max(0.0, min(1.0, float(seek_norm)))
         seek_val: OscArg = 0 if clamped_seek <= 0.0 else clamped_seek
         self._send_raw_to(ip, port, f"{base}/audiofile_seek", seek_val)
+
+    def send_bidule_gain(
+        self,
+        ip: str,
+        port: int,
+        module_name: str,
+        linear_gain: float,
+    ) -> None:
+        """Send linear gain to a Bidule MultiGain module's master Param 3 (Gain_1)."""
+        clamped = max(0.0, min(BIDULE_MAX_LINEAR_GAIN, float(linear_gain)))
+        self._send_raw_to(ip, port, f"/{module_name}/Gain_1", clamped)
+
+    def send_scene_rotator_yaw(
+        self,
+        ip: str,
+        port: int,
+        yaw_deg: float,
+    ) -> None:
+        """Send yaw rotation angle (degrees) to an IEM SceneRotator OSC receiver."""
+        self._send_raw_to(ip, port, "/SceneRotator/yaw", float(yaw_deg))
 
     def close(self) -> None:
         """Close the underlying UDP socket."""
