@@ -11,10 +11,18 @@ WORKSPACE_ROOT = BASE_DIR.parent
 CALIBRATION_FILE_PATH = (
     BASE_DIR / "calibration_tuned.json"
     if (BASE_DIR / "calibration_tuned.json").exists()
-    else WORKSPACE_ROOT / "calibration_tuned.json"
+    else (
+        WORKSPACE_ROOT / "calibration_tuned.json"
+        if (WORKSPACE_ROOT / "calibration_tuned.json").exists()
+        else WORKSPACE_ROOT / "calibration_merged.json"
+    )
 )
 WEB_ROOT = BASE_DIR / "web"
 AUDIO_ROOT = BASE_DIR / "audio"
+LAYOUTS_DIR = BASE_DIR / "layouts"
+DEFAULT_ALLRA_LAYOUT_PATH = LAYOUTS_DIR / "RCF-all-3-rings-decoder.json"
+VIDEO_CACHE_DIR = BASE_DIR / "video_cache"
+BIDULE_GENERATED_DIR = BASE_DIR / "bidule_generated"
 
 
 class ProjectorId(Enum):
@@ -81,12 +89,95 @@ class BlackoutMode(Enum):
     BLACKOUT = "blackout"
 
 
+class PlaybackMode(Enum):
+    """Active visual playback source for the 4-projector WebGL2 renderer."""
+
+    INTERACTIVE_CHRISTMAS = "christmas"
+    VIDEO_360 = "video_360"
+
+
+class StereoLayout(Enum):
+    """Equirectangular frame packing for 360-degree video sources."""
+
+    MONO = "mono"
+    TOP_BOTTOM = "top_bottom"
+    SIDE_BY_SIDE = "side_by_side"
+
+
+class VideoPrepStatus(Enum):
+    """Lifecycle status for probing, extracting, and preparing a 360 video."""
+
+    IDLE = "idle"
+    PREPARING = "preparing"
+    READY = "ready"
+    ERROR = "error"
+
+
+class AudioDevicePreset(Enum):
+    """Target audio output device wired after AllRADecoder in generated .bidule."""
+
+    MADIFACE_XT = "madiface_xt"
+    DEFAULT_OUTPUT = "default_output"
+    CUSTOM = "custom"
+    UNCONNECTED = "unconnected"
+
+
+class AllraPluginFormat(Enum):
+    """Plugin format used for IEM AllRADecoder inside generated .bidule files."""
+
+    VST3 = "vst3"
+    VST2 = "vst2"
+
+
+class AllraWeights(Enum):
+    """Decoder weighting preset supported by IEM AllRADecoder."""
+
+    BASIC = "basic"
+    MAX_RE = "maxrE"
+    IN_PHASE = "inPhase"
+
+
+class BiduleTransportAction(Enum):
+    """Transport commands sent over OSC to Plogue Bidule Audio File Player."""
+
+    PLAY = "play"
+    PAUSE = "pause"
+    STOP = "stop"
+    RESTART = "restart"
+    SEEK = "seek"
+
+
+class LoopMode(Enum):
+    """Playback repeat mode for 360 video and Bidule audio file playback."""
+
+    ONCE = "once"
+    LOOP = "loop"
+
+
 # Network and OSC port defaults
 DEFAULT_HTTP_PORT = 8090
 DEFAULT_WS_PORT = 8091
 DEFAULT_OSC_TARGET_IP = "127.0.0.1"
 DEFAULT_OSC_OUT_PORT = 9002
 DEFAULT_OSC_IN_PORT = 9003
+DEFAULT_BIDULE_OSC_PORT = 8000
+
+# Plogue Bidule and AllRADecoder generation defaults
+BIDULE_VIDEO_PLAYER_NAME = "Audio_File_Player_Video"
+MADIFACE_DEVICE_NAME = "MADIface XT (23804607)(duplex)"
+MADIFACE_DEVICE_TYPE = "AudioDuplex_2"
+MADIFACE_IN_CHANNELS = 198
+MADIFACE_OUT_CHANNELS = 196
+DEFAULT_AUDIO_OUTPUT_NAME = "Default Audio Output"
+DEFAULT_AUDIO_OUTPUT_TYPE = "AudioOutput_0"
+CUSTOM_AUDIO_OUTPUT_TYPE = "AudioOutput_1"
+ALLRA_VST3_TYPE = "{ABCDEF01-9182-FAEB-4945-4D41416C5261}"
+ALLRA_VST2_TYPE = "1097618017"
+ALLRA_DISPLAY_NAME = "AllRADecoder default ins default outs_0"
+
+# Video preparation defaults
+SUPPORTED_VIDEO_EXTENSIONS: Tuple[str, ...] = (".mp4", ".mov", ".mkv", ".webm")
+VIDEO_MAX_WEB_WIDTH = 4096
 
 # Room and optical calibration constants matching projection_mapper_with_floor.py
 PROJECTOR_WIDTH = 1920

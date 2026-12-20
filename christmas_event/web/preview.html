@@ -126,7 +126,12 @@
     </div>
 
     <script type="module">
-        import { PROJECTOR_IDS, ProjectorRenderer, ProjectorStateClient } from "/shared_projection.js";
+        import {
+            PROJECTOR_IDS,
+            ProjectorRenderer,
+            ProjectorStateClient,
+            SyncedVideoController,
+        } from "/shared_projection.js";
 
         const wsBadge = document.getElementById("wsBadge");
         const gpBadge = document.getElementById("gpBadge");
@@ -135,6 +140,7 @@
         const renderers = [];
         let wireframeOn = false;
         let client = null;
+        let videoSync = null;
 
         // Gamepad state tracking so an operator can also drive directly from /preview
         let cursorAz = 0;
@@ -206,6 +212,7 @@
                 const canvas = document.getElementById(`canvas-${pid}`);
                 renderers.push(new ProjectorRenderer(canvas, pid, calibration));
             }
+            videoSync = new SyncedVideoController();
 
             client = new ProjectorStateClient(
                 (state) => {
@@ -244,9 +251,13 @@
                 pollGamepad(dt);
 
                 if (client.latestState) {
+                    if (videoSync) {
+                        videoSync.sync(client.latestState.video);
+                    }
                     const t = (nowMs - startMs) * 0.001;
+                    const vidEl = videoSync ? videoSync.videoEl : null;
                     for (const r of renderers) {
-                        r.render(t, client.latestState, client.trailHistory);
+                        r.render(t, client.latestState, client.trailHistory, vidEl);
                     }
                 }
                 requestAnimationFrame(loop);

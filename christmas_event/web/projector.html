@@ -45,7 +45,12 @@
     <div id="hud"></div>
 
     <script type="module">
-        import { PROJECTOR_IDS, ProjectorRenderer, ProjectorStateClient } from "/shared_projection.js";
+        import {
+            PROJECTOR_IDS,
+            ProjectorRenderer,
+            ProjectorStateClient,
+            SyncedVideoController,
+        } from "/shared_projection.js";
 
         const pathParts = window.location.pathname.split("/").filter(Boolean);
         const requestedId = pathParts[pathParts.length - 1] || "1e2";
@@ -57,6 +62,7 @@
 
         let renderer = null;
         let client = null;
+        let videoSync = null;
         let showHud = false;
 
         function updateHud(text) {
@@ -69,6 +75,7 @@
             const calibration = await calResp.json();
 
             renderer = new ProjectorRenderer(canvas, projectorId, calibration);
+            videoSync = new SyncedVideoController();
             client = new ProjectorStateClient(
                 null,
                 (connected) => {
@@ -87,7 +94,15 @@
             const startMs = performance.now();
             function frame(nowMs) {
                 if (client.latestState) {
-                    renderer.render((nowMs - startMs) * 0.001, client.latestState, client.trailHistory);
+                    if (videoSync) {
+                        videoSync.sync(client.latestState.video);
+                    }
+                    renderer.render(
+                        (nowMs - startMs) * 0.001,
+                        client.latestState,
+                        client.trailHistory,
+                        videoSync ? videoSync.videoEl : null
+                    );
                 }
                 requestAnimationFrame(frame);
             }

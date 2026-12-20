@@ -78,6 +78,12 @@ uniform vec4 u_objColorActive[MAX_OBJECTS]; // (r, g, b, isActive)
 uniform vec2 u_trails[MAX_OBJECTS * TRAIL_LEN]; // (lonRad, latRad)
 uniform vec4 u_cursorInfo;                  // (lonRad, latRad, visible, grabbedIdx)
 
+uniform sampler2D u_videoTex;
+uniform float u_videoActive;
+uniform float u_videoStereoMode;            // 0 = mono, 1 = top_bottom, 2 = side_by_side
+uniform float u_videoYawOffsetRad;
+uniform float u_videoOverlayObjects;
+
 out vec4 fragColor;
 
 float hash21(vec2 p) {
@@ -445,9 +451,24 @@ void main() {
     if (matched && u_blackout < 0.999) {
         float lon = atan(rayDir.x, rayDir.z);
         float lat = asin(clamp(rayDir.y, -1.0, 1.0));
-        vec3 env = renderChristmasEnvironment(rayDir, lon, lat, isFloor);
-        vec3 objs = renderObjectsAndCursor(rayDir);
-        outCol = (env + objs) * surfaceAlpha * (1.0 - u_blackout);
+        if (u_videoActive > 0.5) {
+            float uEq = fract((lon + u_videoYawOffsetRad) / TWO_PI + 0.5);
+            float vEq = clamp(0.5 - (lat / PI), 0.0, 1.0);
+            if (u_videoStereoMode > 0.5 && u_videoStereoMode < 1.5) {
+                vEq *= 0.5;
+            } else if (u_videoStereoMode >= 1.5) {
+                uEq *= 0.5;
+            }
+            vec3 vidCol = texture(u_videoTex, vec2(uEq, vEq)).rgb;
+            if (u_videoOverlayObjects > 0.5) {
+                vidCol += renderObjectsAndCursor(rayDir);
+            }
+            outCol = vidCol * surfaceAlpha * (1.0 - u_blackout);
+        } else {
+            vec3 env = renderChristmasEnvironment(rayDir, lon, lat, isFloor);
+            vec3 objs = renderObjectsAndCursor(rayDir);
+            outCol = (env + objs) * surfaceAlpha * (1.0 - u_blackout);
+        }
     }
 
     float wire = computeWireframeOverlay(pix);
@@ -501,6 +522,19 @@ function hexToRgbNormalized(hexStr) {
 }
 
 
+const VIDEO_STEREO_MODE_MAP = Object.freeze({
+    mono: 0.0,
+    top_bottom: 1.0,
+    side_by_side: 2.0,
+});
+
+const VIDEO_HARD_SEEK_DRIFT_SEC = 0.14;
+const VIDEO_RATE_TRIM_THRESHOLD_SEC = 0.035;
+const VIDEO_RATE_TRIM_GAIN = 0.5;
+const VIDEO_RATE_MIN = 0.95;
+const VIDEO_RATE_MAX = 1.05;
+
+
 export class ProjectorRenderer {
     /**
      * WebGL2 fragment-shader projection mapper for one physical projector.
@@ -523,8 +557,36 @@ export class ProjectorRenderer {
 
         this.program = createProgram(gl, VERTEX_SHADER_SRC, FRAGMENT_SHADER_SRC);
         this._initQuadGeometry();
+        this._initVideoTexture();
         this._cacheUniformLocations();
         this._uploadStaticCalibration();
+    }
+
+    _initVideoTexture() {
+        const gl = this.gl;
+        const tex = gl.createTexture();
+        gl.bindTexture(gl.TEXTURE_2D, tex);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+        gl.texImage2D(
+            gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0,
+            gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([0, 0, 0, 255])
+        );
+        this.videoTex = tex;
+    }
+
+    updateVideoFrame(videoEl) {
+        if (!videoEl || videoEl.readyState < 2) {
+            return false;
+        }
+        const gl = this.gl;
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindTexture(gl.TEXTURE_2D, this.videoTex);
+        gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, videoEl);
+        return true;
     }
 
     _initQuadGeometry() {
@@ -561,6 +623,8 @@ export class ProjectorRenderer {
             "u_snowIntensity", "u_auroraIntensity", "u_blackout",
             "u_roomYawOffsetRad", "u_azimuthSign", "u_showWireframe",
             "u_objPosKind", "u_objColorActive", "u_trails", "u_cursorInfo",
+            "u_videoTex", "u_videoActive", "u_videoStereoMode",
+            "u_videoYawOffsetRad", "u_videoOverlayObjects",
         ];
         this.uniforms = {};
         for (const name of names) {
@@ -613,7 +677,7 @@ export class ProjectorRenderer {
         this._uploadStaticCalibration();
     }
 
-    render(timeSec, stateSnapshot, trailHistory) {
+    render(timeSec, stateSnapshot, trailHistory, videoEl = null) {
         const gl = this.gl;
         const w = this.canvas.width;
         const h = this.canvas.height;
@@ -624,6 +688,24 @@ export class ProjectorRenderer {
         gl.viewport(0, 0, w, h);
         gl.useProgram(this.program);
         gl.bindVertexArray(this.vao);
+
+        const videoState = stateSnapshot.video || null;
+        const videoMode = Boolean(
+            videoState && videoState.mode === "video_360" && videoState.status === "ready"
+        );
+        const hasVideoFrame = videoMode && this.updateVideoFrame(videoEl);
+        gl.activeTexture(gl.TEXTURE0);
+        gl.bindTexture(gl.TEXTURE_2D, this.videoTex);
+        gl.uniform1i(this.uniforms.u_videoTex, 0);
+        gl.uniform1f(this.uniforms.u_videoActive, hasVideoFrame ? 1.0 : 0.0);
+        const stereoKey = videoState ? videoState.stereo_layout : "mono";
+        gl.uniform1f(this.uniforms.u_videoStereoMode, VIDEO_STEREO_MODE_MAP[stereoKey] ?? 0.0);
+        const videoYawDeg = videoState ? (videoState.yaw_offset_deg || 0.0) : 0.0;
+        gl.uniform1f(this.uniforms.u_videoYawOffsetRad, videoYawDeg * DEG_TO_RAD);
+        gl.uniform1f(
+            this.uniforms.u_videoOverlayObjects,
+            videoState && videoState.overlay_objects ? 1.0 : 0.0
+        );
 
         const scene = stateSnapshot.scene;
         const azimuthSign = scene.azimuth_direction === "inverted" ? 1.0 : -1.0;
@@ -806,6 +888,98 @@ export class ProjectorStateClient {
         this._closed = true;
         if (this.ws) {
             this.ws.close();
+        }
+    }
+}
+
+
+export class SyncedVideoController {
+    /**
+     * Hidden muted HTML5 video player locked to server sync_epoch and position_sec.
+     */
+    constructor() {
+        const video = document.createElement("video");
+        video.muted = true;
+        video.playsInline = true;
+        video.preload = "auto";
+        video.crossOrigin = "anonymous";
+        video.style.display = "none";
+        document.body.appendChild(video);
+
+        this.videoEl = video;
+        this.currentUrl = "";
+        this.lastSyncEpoch = -1;
+    }
+
+    sync(videoState) {
+        const video = this.videoEl;
+        if (!videoState || videoState.status !== "ready" || !videoState.video_url) {
+            if (!video.paused) {
+                video.pause();
+            }
+            return;
+        }
+
+        // Load new MP4 source when the operator switches videos.
+        if (videoState.video_url !== this.currentUrl) {
+            this.currentUrl = videoState.video_url;
+            this.lastSyncEpoch = -1;
+            video.src = videoState.video_url;
+            video.load();
+        }
+
+        video.loop = Boolean(videoState.loop);
+
+        const shouldPlay = videoState.mode === "video_360" && Boolean(videoState.playing);
+        const epochChanged = videoState.sync_epoch !== this.lastSyncEpoch;
+
+        if (epochChanged) {
+            this.lastSyncEpoch = videoState.sync_epoch;
+            const targetTime = Math.max(0.0, videoState.position_sec || 0.0);
+            if (video.readyState >= 1) {
+                try {
+                    video.currentTime = targetTime;
+                } catch (_) {
+                    // Ignore transient seek before metadata settles
+                }
+            }
+            video.playbackRate = 1.0;
+            if (shouldPlay) {
+                video.play().catch(() => {});
+            } else if (!video.paused) {
+                video.pause();
+            }
+            return;
+        }
+
+        if (!shouldPlay) {
+            if (!video.paused) {
+                video.pause();
+            }
+            return;
+        }
+
+        if (video.paused && video.readyState >= 2) {
+            video.play().catch(() => {});
+            return;
+        }
+
+        // Apply gentle drift compensation during steady playback.
+        if (video.readyState >= 2) {
+            const drift = (videoState.position_sec || 0.0) - video.currentTime;
+            if (Math.abs(drift) > VIDEO_HARD_SEEK_DRIFT_SEC) {
+                try {
+                    video.currentTime = Math.max(0.0, videoState.position_sec || 0.0);
+                } catch (_) {
+                    // Ignore transient seek failure
+                }
+                video.playbackRate = 1.0;
+            } else if (Math.abs(drift) > VIDEO_RATE_TRIM_THRESHOLD_SEC) {
+                const rate = 1.0 + drift * VIDEO_RATE_TRIM_GAIN;
+                video.playbackRate = Math.max(VIDEO_RATE_MIN, Math.min(VIDEO_RATE_MAX, rate));
+            } else if (video.playbackRate !== 1.0) {
+                video.playbackRate = 1.0;
+            }
         }
     }
 }

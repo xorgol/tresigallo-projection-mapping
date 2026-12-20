@@ -9,8 +9,11 @@
 *.blend
 *.blend1
 *.png
+*.bidule
 christmas_event/audio/*.wav
 !christmas_event/audio/.gitkeep
+christmas_event/video_cache/
+christmas_event/bidule_generated/
 
 # Python / macOS
 __pycache__/

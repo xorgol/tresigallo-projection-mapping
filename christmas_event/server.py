@@ -17,19 +17,31 @@ from typing import Dict, List, Optional, Tuple
 from urllib.parse import urlparse
 import webbrowser
 
+from bidule_builder import (
+    AllraLayoutInfo,
+    discover_allra_layouts,
+    generate_bidule_file,
+    launch_bidule_file,
+)
 from config import (
     AUDIO_ROOT,
+    AudioDevicePreset,
     BASE_DIR,
+    BIDULE_GENERATED_DIR,
     CALIBRATION_FILE_PATH,
+    DEFAULT_ALLRA_LAYOUT_PATH,
     DEFAULT_HTTP_PORT,
     DEFAULT_OSC_IN_PORT,
     DEFAULT_OSC_OUT_PORT,
     DEFAULT_OSC_TARGET_IP,
     DEFAULT_WS_PORT,
     LaunchMode,
+    LoopMode,
     PROJECTOR_CONFIGS,
     PROJECTOR_HEIGHT,
     PROJECTOR_WIDTH,
+    SUPPORTED_VIDEO_EXTENSIONS,
+    VIDEO_CACHE_DIR,
     WEB_ROOT,
     WORKSPACE_ROOT,
 )
@@ -40,6 +52,7 @@ from geometry import (
     update_projector_corners,
 )
 from osc_bridge import OscReceiver, OscSender
+from video_pipeline import discover_local_videos, prepare_video_asset
 from ws_hub import EventStateStore, WebSocketHub
 
 
@@ -50,11 +63,17 @@ CONTENT_TYPES: Dict[str, str] = {
     ".json": "application/json; charset=utf-8",
     ".wav": "audio/wav",
     ".png": "image/png",
+    ".mp4": "video/mp4",
+    ".mov": "video/quicktime",
+    ".webm": "video/webm",
+    ".mkv": "video/x-matroska",
 }
 
 CHROME_BINARY_PATH = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
 DISPLAYPLACER_PATH = "/opt/homebrew/bin/displayplacer"
 MAX_JSON_BODY_BYTES = 1024 * 1024
+STREAM_CHUNK_BYTES = 256 * 1024
+UPLOAD_CHUNK_BYTES = 1024 * 1024
 
 
 def get_local_ip() -> str:
@@ -99,6 +118,94 @@ def detect_projector_origins() -> Dict[str, Tuple[int, int]]:
     return origins
 
 
+def discover_calibration_files() -> List[Dict[str, str]]:
+    """List valid projector calibration JSONs (excluding AllRA speaker layouts)."""
+    results: List[Dict[str, str]] = []
+    seen = set()
+    for folder_label, folder_path in (("christmas_event", BASE_DIR), ("workspace", WORKSPACE_ROOT)):
+        if not folder_path.exists() or not folder_path.is_dir():
+            continue
+        for candidate in sorted(folder_path.glob("*.json"), key=lambda p: p.name.lower()):
+            if candidate.name.startswith("._") or candidate.name in seen:
+                continue
+            try:
+                raw = json.loads(candidate.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError, UnicodeDecodeError):
+                continue
+            if not isinstance(raw, dict):
+                continue
+            is_cal = any(isinstance(v, dict) and "left_wall" in v for v in raw.values())
+            if not is_cal:
+                continue
+            seen.add(candidate.name)
+            results.append({
+                "filename": candidate.name,
+                "folder": folder_label,
+                "path": str(candidate.resolve()),
+            })
+    return results
+
+
+def _resolve_allra_layout(layout_name: str) -> AllraLayoutInfo:
+    """Resolve an AllRADecoder layout JSON by filename from known folders."""
+    layouts = discover_allra_layouts([WORKSPACE_ROOT.parent])
+    if not layouts:
+        raise FileNotFoundError(
+            f"No AllRADecoder layout JSONs found (expected {DEFAULT_ALLRA_LAYOUT_PATH.name})."
+        )
+    target = Path(layout_name).name.strip() if layout_name else DEFAULT_ALLRA_LAYOUT_PATH.name
+    for info in layouts:
+        if info.filename == target:
+            return info
+    return layouts[0]
+
+
+def _parse_audio_device_preset(raw_value: object) -> AudioDevicePreset:
+    """Parse an audio device preset string into AudioDevicePreset enum."""
+    raw = str(raw_value or AudioDevicePreset.MADIFACE_XT.value).strip()
+    for member in AudioDevicePreset:
+        if member.value == raw:
+            return member
+    return AudioDevicePreset.MADIFACE_XT
+
+
+def _build_and_maybe_launch_bidule(
+    wav_path: Path,
+    audio_channels: int,
+    video_id: str,
+    layout_name: str,
+    device_preset: AudioDevicePreset,
+    custom_device: str,
+    channel_offset: int,
+    decoder_order: int,
+    loop_mode: LoopMode,
+    launch_after: bool,
+) -> Tuple[Path, bool, str, AllraLayoutInfo]:
+    """Generate a .bidule patch for wav_path + layout and optionally open Plogue Bidule."""
+    layout = _resolve_allra_layout(layout_name)
+    safe_vid = re.sub(r"[^A-Za-z0-9._-]+", "_", video_id).strip("_")[:48] or "video"
+    safe_layout = re.sub(r"[^A-Za-z0-9._-]+", "_", Path(layout.filename).stem).strip("_")[:40]
+    out_path = BIDULE_GENERATED_DIR / f"{safe_vid}_{safe_layout}.bidule"
+
+    generate_bidule_file(
+        wav_path=wav_path,
+        ambisonic_channels=audio_channels,
+        layout=layout,
+        output_path=out_path,
+        device_preset=device_preset,
+        custom_device_name=custom_device,
+        channel_offset=channel_offset,
+        decoder_order=decoder_order if decoder_order > 0 else None,
+        loop_mode=loop_mode,
+    )
+
+    if not launch_after:
+        return out_path, False, f"Generated {out_path.name}.", layout
+
+    launched, msg = launch_bidule_file(out_path)
+    return out_path, launched, msg, layout
+
+
 class BodyDelivery(Enum):
     """Controls whether HTTP responses include the payload body or headers only."""
 
@@ -135,6 +242,21 @@ class ChristmasEventHandler(BaseHTTPRequestHandler):
         if delivery == BodyDelivery.WITH_BODY:
             self.wfile.write(body)
 
+    def _stream_file_bytes(self, file_path: Path, start: int, length: int) -> None:
+        """Stream a byte slice in fixed-size chunks to support multi-GB video files."""
+        remaining = length
+        try:
+            with file_path.open("rb") as fh:
+                fh.seek(start)
+                while remaining > 0:
+                    chunk = fh.read(min(STREAM_CHUNK_BYTES, remaining))
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+                    remaining -= len(chunk)
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            return
+
     def _send_file(
         self,
         file_path: Path,
@@ -161,7 +283,7 @@ class ChristmasEventHandler(BaseHTTPRequestHandler):
         self.send_header("Accept-Ranges", "bytes")
         self.end_headers()
         if delivery == BodyDelivery.WITH_BODY:
-            self.wfile.write(file_path.read_bytes())
+            self._stream_file_bytes(file_path, 0, file_size)
 
     def _send_file_range(
         self,
@@ -193,9 +315,7 @@ class ChristmasEventHandler(BaseHTTPRequestHandler):
         self.end_headers()
 
         if delivery == BodyDelivery.WITH_BODY:
-            with file_path.open("rb") as fh:
-                fh.seek(start)
-                self.wfile.write(fh.read(length))
+            self._stream_file_bytes(file_path, start, length)
 
     def _handle_read(self, delivery: BodyDelivery) -> None:
         """Serve GET and HEAD requests uniformly."""
@@ -242,9 +362,25 @@ class ChristmasEventHandler(BaseHTTPRequestHandler):
             self._send_bytes(HTTPStatus.OK, payload, CONTENT_TYPES[".json"], delivery)
             return
 
+        if path == "/api/video/library":
+            layouts = discover_allra_layouts([WORKSPACE_ROOT.parent])
+            body = {
+                "videos": discover_local_videos(WORKSPACE_ROOT, VIDEO_CACHE_DIR),
+                "layouts": [info.to_summary_dict() for info in layouts],
+                "calibrations": discover_calibration_files(),
+            }
+            payload = json.dumps(body).encode("utf-8")
+            self._send_bytes(HTTPStatus.OK, payload, CONTENT_TYPES[".json"], delivery)
+            return
+
         if path.startswith("/audio/"):
             rel_name = Path(path.replace("/audio/", "", 1)).name
             self._send_file(AUDIO_ROOT / rel_name, delivery)
+            return
+
+        if path.startswith("/video_cache/"):
+            rel_name = Path(path.replace("/video_cache/", "", 1)).name
+            self._send_file(VIDEO_CACHE_DIR / rel_name, delivery)
             return
 
         safe_rel = path.lstrip("/")
@@ -352,9 +488,304 @@ class ChristmasEventHandler(BaseHTTPRequestHandler):
             CONTENT_TYPES[".json"],
         )
 
+    def _handle_video_upload(self) -> None:
+        """Stream an uploaded 360 video file directly into video_cache/uploads."""
+        raw_name = self.headers.get("X-Filename", "").strip()
+        if not raw_name:
+            self._send_bytes(
+                HTTPStatus.BAD_REQUEST,
+                json.dumps({"ok": False, "error": "Missing X-Filename header."}).encode("utf-8"),
+                CONTENT_TYPES[".json"],
+            )
+            return
+
+        safe_name = re.sub(r"[^A-Za-z0-9._-]+", "_", Path(raw_name).name).strip("_")
+        ext = Path(safe_name).suffix.lower()
+        if ext not in SUPPORTED_VIDEO_EXTENSIONS:
+            self._send_bytes(
+                HTTPStatus.BAD_REQUEST,
+                json.dumps({"ok": False, "error": f"Unsupported video format: {ext}"}).encode("utf-8"),
+                CONTENT_TYPES[".json"],
+            )
+            return
+
+        content_len = int(self.headers.get("Content-Length", "0"))
+        if content_len <= 0:
+            self._send_bytes(
+                HTTPStatus.BAD_REQUEST,
+                json.dumps({"ok": False, "error": "Empty upload body."}).encode("utf-8"),
+                CONTENT_TYPES[".json"],
+            )
+            return
+
+        uploads_dir = VIDEO_CACHE_DIR / "uploads"
+        uploads_dir.mkdir(parents=True, exist_ok=True)
+        dest_path = uploads_dir / safe_name
+
+        remaining = content_len
+        written = 0
+        try:
+            with dest_path.open("wb") as fh:
+                while remaining > 0:
+                    chunk = self.rfile.read(min(UPLOAD_CHUNK_BYTES, remaining))
+                    if not chunk:
+                        break
+                    fh.write(chunk)
+                    remaining -= len(chunk)
+                    written += len(chunk)
+        except OSError as err:
+            self._send_bytes(
+                HTTPStatus.INTERNAL_SERVER_ERROR,
+                json.dumps({"ok": False, "error": f"Upload write failed: {err}"}).encode("utf-8"),
+                CONTENT_TYPES[".json"],
+            )
+            return
+
+        self._send_bytes(
+            HTTPStatus.OK,
+            json.dumps({
+                "ok": True,
+                "filename": safe_name,
+                "path": str(dest_path.resolve()),
+                "bytes": written,
+            }).encode("utf-8"),
+            CONTENT_TYPES[".json"],
+        )
+
+    def _run_video_load_worker(
+        self,
+        source_path: Path,
+        layout_name: str,
+        device_preset: AudioDevicePreset,
+        custom_device: str,
+        channel_offset: int,
+        decoder_order: int,
+        auto_launch_bidule: bool,
+    ) -> None:
+        """Background task: extract Ambisonics WAV, prep MP4, generate & launch .bidule."""
+        try:
+            asset = prepare_video_asset(
+                source_path,
+                cache_dir=VIDEO_CACHE_DIR,
+                on_status=self.state_store.set_video_status_message,
+            )
+
+            bidule_path: Optional[Path] = None
+            launched = False
+            status_msg = f"Ready: {asset.title}"
+            if asset.wav_path is not None and asset.audio_channels > 0:
+                self.state_store.set_video_status_message(
+                    f"Generating Bidule patch with {layout_name}..."
+                )
+                video_snapshot = self.state_store.get_video_state_copy()
+                loop_mode = (
+                    LoopMode.LOOP if video_snapshot.get("loop") else LoopMode.ONCE
+                )
+                bidule_path, launched, bidule_msg, layout = _build_and_maybe_launch_bidule(
+                    wav_path=asset.wav_path,
+                    audio_channels=asset.audio_channels,
+                    video_id=asset.video_id,
+                    layout_name=layout_name,
+                    device_preset=device_preset,
+                    custom_device=custom_device,
+                    channel_offset=channel_offset,
+                    decoder_order=decoder_order,
+                    loop_mode=loop_mode,
+                    launch_after=auto_launch_bidule,
+                )
+                status_msg = f"Ready: {asset.title} | {layout.filename} | {bidule_msg}"
+
+            self.state_store.set_video_ready(asset, bidule_path, launched, status_msg)
+        except Exception as err:
+            self.state_store.set_video_error(f"Video load failed: {err}")
+
+    def _handle_video_load(self, cmd: Dict) -> None:
+        """Start background probing, extraction, MP4 prep, and Bidule generation."""
+        raw_path = str(cmd.get("path", "")).strip()
+        if not raw_path:
+            self._send_bytes(
+                HTTPStatus.BAD_REQUEST,
+                json.dumps({"ok": False, "error": "Missing video path."}).encode("utf-8"),
+                CONTENT_TYPES[".json"],
+            )
+            return
+
+        source_path = Path(raw_path).expanduser().resolve()
+        if not source_path.exists() or not source_path.is_file():
+            self._send_bytes(
+                HTTPStatus.NOT_FOUND,
+                json.dumps({"ok": False, "error": f"Video file not found: {source_path}"}).encode("utf-8"),
+                CONTENT_TYPES[".json"],
+            )
+            return
+
+        layout_name = str(cmd.get("allra_layout_file", DEFAULT_ALLRA_LAYOUT_PATH.name)).strip()
+        device_preset = _parse_audio_device_preset(cmd.get("audio_device_preset"))
+        custom_device = str(cmd.get("audio_device_custom", "")).strip()
+        channel_offset = max(0, int(cmd.get("audio_channel_offset", 0) or 0))
+        decoder_order = max(0, int(cmd.get("decoder_order", 0) or 0))
+        auto_launch = bool(cmd.get("auto_launch_bidule", True))
+
+        self.state_store.apply_command({
+            "action": "video_settings",
+            "allra_layout_file": layout_name,
+            "audio_device_preset": device_preset.value,
+            "audio_device_custom": custom_device,
+            "audio_channel_offset": channel_offset,
+            "decoder_order": decoder_order,
+        })
+        self.state_store.set_video_preparing(
+            source_path.name,
+            str(source_path),
+            f"Preparing {source_path.name}...",
+        )
+
+        worker = threading.Thread(
+            target=self._run_video_load_worker,
+            args=(
+                source_path,
+                layout_name,
+                device_preset,
+                custom_device,
+                channel_offset,
+                decoder_order,
+                auto_launch,
+            ),
+            daemon=True,
+        )
+        worker.start()
+
+        self._send_bytes(
+            HTTPStatus.ACCEPTED,
+            json.dumps({"ok": True, "status": "preparing"}).encode("utf-8"),
+            CONTENT_TYPES[".json"],
+        )
+
+    def _handle_launch_bidule(self, cmd: Dict) -> None:
+        """Regenerate and optionally launch the .bidule file for the loaded 360 video."""
+        vstate = self.state_store.get_video_state_copy()
+        wav_raw = str(vstate.get("wav_path", "")).strip()
+        if not wav_raw or not Path(wav_raw).exists():
+            self._send_bytes(
+                HTTPStatus.BAD_REQUEST,
+                json.dumps({"ok": False, "error": "No extracted Ambisonics WAV is currently loaded."}).encode("utf-8"),
+                CONTENT_TYPES[".json"],
+            )
+            return
+
+        layout_name = str(cmd.get("allra_layout_file", vstate.get("allra_layout_file", ""))).strip()
+        device_preset = _parse_audio_device_preset(
+            cmd.get("audio_device_preset", vstate.get("audio_device_preset"))
+        )
+        custom_device = str(
+            cmd.get("audio_device_custom", vstate.get("audio_device_custom", ""))
+        ).strip()
+        channel_offset = max(0, int(cmd.get("audio_channel_offset", vstate.get("audio_channel_offset", 0)) or 0))
+        decoder_order = max(0, int(cmd.get("decoder_order", vstate.get("decoder_order", 0)) or 0))
+        launch_after = bool(cmd.get("launch", True))
+        loop_mode = LoopMode.LOOP if vstate.get("loop") else LoopMode.ONCE
+
+        try:
+            out_path, launched, msg, layout = _build_and_maybe_launch_bidule(
+                wav_path=Path(wav_raw),
+                audio_channels=int(vstate.get("audio_channels", 0) or 1),
+                video_id=str(vstate.get("video_id", "video")),
+                layout_name=layout_name,
+                device_preset=device_preset,
+                custom_device=custom_device,
+                channel_offset=channel_offset,
+                decoder_order=decoder_order,
+                loop_mode=loop_mode,
+                launch_after=launch_after,
+            )
+        except Exception as err:
+            self._send_bytes(
+                HTTPStatus.BAD_REQUEST,
+                json.dumps({"ok": False, "error": str(err)}).encode("utf-8"),
+                CONTENT_TYPES[".json"],
+            )
+            return
+
+        self.state_store.set_video_bidule_info(
+            bidule_path=out_path,
+            launched=launched,
+            layout_name=layout.filename,
+            device_preset=device_preset,
+            custom_device=custom_device,
+            channel_offset=channel_offset,
+            decoder_order=decoder_order,
+            status_message=msg,
+        )
+        self._send_bytes(
+            HTTPStatus.OK,
+            json.dumps({
+                "ok": True,
+                "bidule_path": str(out_path),
+                "bidule_name": out_path.name,
+                "launched": launched,
+                "layout": layout.filename,
+                "message": msg,
+            }).encode("utf-8"),
+            CONTENT_TYPES[".json"],
+        )
+
+    def _handle_calibration_load(self, cmd: Dict) -> None:
+        """Load a selected calibration JSON from christmas_event or workspace and broadcast."""
+        raw_name = Path(str(cmd.get("filename", "")).strip()).name
+        if not raw_name:
+            self._send_bytes(
+                HTTPStatus.BAD_REQUEST,
+                json.dumps({"ok": False, "error": "Missing calibration filename."}).encode("utf-8"),
+                CONTENT_TYPES[".json"],
+            )
+            return
+
+        candidate: Optional[Path] = None
+        for folder in (BASE_DIR, WORKSPACE_ROOT):
+            path = folder / raw_name
+            if path.exists() and path.is_file():
+                candidate = path
+                break
+
+        if candidate is None:
+            self._send_bytes(
+                HTTPStatus.NOT_FOUND,
+                json.dumps({"ok": False, "error": f"Calibration file not found: {raw_name}"}).encode("utf-8"),
+                CONTENT_TYPES[".json"],
+            )
+            return
+
+        raw_variant = str(cmd.get("key_variant", KeyVariant.AUTO.value))
+        variant = next((v for v in KeyVariant if v.value == raw_variant), KeyVariant.AUTO)
+
+        try:
+            loaded = load_projector_calibrations(candidate, variant=variant)
+            with self.calibration_lock:
+                self.calibration_data = loaded
+                self.calibration_payload = json.dumps(loaded).encode("utf-8")
+                snapshot = json.loads(self.calibration_payload.decode("utf-8"))
+        except Exception as err:
+            self._send_bytes(
+                HTTPStatus.BAD_REQUEST,
+                json.dumps({"ok": False, "error": str(err)}).encode("utf-8"),
+                CONTENT_TYPES[".json"],
+            )
+            return
+
+        self.ws_hub.broadcast_json({"type": "calibration", "calibration": snapshot})
+        self._send_bytes(
+            HTTPStatus.OK,
+            json.dumps({"ok": True, "calibration": snapshot}).encode("utf-8"),
+            CONTENT_TYPES[".json"],
+        )
+
     def do_POST(self) -> None:
-        """Handle JSON command and live calibration POST endpoints."""
+        """Handle binary video upload, JSON commands, calibration, and Bidule launch."""
         parsed = urlparse(self.path)
+        if parsed.path == "/api/video/upload":
+            self._handle_video_upload()
+            return
+
         cmd = self._read_json_body()
         if cmd is None:
             self._send_bytes(
@@ -370,6 +801,18 @@ class ChristmasEventHandler(BaseHTTPRequestHandler):
 
         if parsed.path == "/api/calibration/save":
             self._handle_calibration_save(cmd)
+            return
+
+        if parsed.path == "/api/calibration/load":
+            self._handle_calibration_load(cmd)
+            return
+
+        if parsed.path == "/api/video/load":
+            self._handle_video_load(cmd)
+            return
+
+        if parsed.path == "/api/video/launch_bidule":
+            self._handle_launch_bidule(cmd)
             return
 
         if parsed.path != "/api/command":

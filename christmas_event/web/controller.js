@@ -68,6 +68,45 @@ const dom = {
     calSaveName: document.getElementById("calSaveName"),
     calSaveBtn: document.getElementById("calSaveBtn"),
     calSaveStatus: document.getElementById("calSaveStatus"),
+    calFileSelect: document.getElementById("calFileSelect"),
+    calLoadBtn: document.getElementById("calLoadBtn"),
+    modeChristmasBtn: document.getElementById("modeChristmasBtn"),
+    modeVideoBtn: document.getElementById("modeVideoBtn"),
+    videoStatusBanner: document.getElementById("videoStatusBanner"),
+    videoStatusText: document.getElementById("videoStatusText"),
+    videoMetaText: document.getElementById("videoMetaText"),
+    videoDropzone: document.getElementById("videoDropzone"),
+    videoFileInput: document.getElementById("videoFileInput"),
+    videoUploadWrap: document.getElementById("videoUploadWrap"),
+    videoUploadLabel: document.getElementById("videoUploadLabel"),
+    videoUploadPct: document.getElementById("videoUploadPct"),
+    videoUploadFill: document.getElementById("videoUploadFill"),
+    videoLibrarySelect: document.getElementById("videoLibrarySelect"),
+    videoPathInput: document.getElementById("videoPathInput"),
+    videoLoadBtn: document.getElementById("videoLoadBtn"),
+    videoRefreshBtn: document.getElementById("videoRefreshBtn"),
+    allraLayoutSelect: document.getElementById("allraLayoutSelect"),
+    biduleOrderSelect: document.getElementById("biduleOrderSelect"),
+    audioDeviceSelect: document.getElementById("audioDeviceSelect"),
+    audioOffsetInput: document.getElementById("audioOffsetInput"),
+    audioCustomWrap: document.getElementById("audioCustomWrap"),
+    audioCustomInput: document.getElementById("audioCustomInput"),
+    biduleOscIpInput: document.getElementById("biduleOscIpInput"),
+    biduleOscPortInput: document.getElementById("biduleOscPortInput"),
+    videoAutoLaunchChk: document.getElementById("videoAutoLaunchChk"),
+    launchBiduleBtn: document.getElementById("launchBiduleBtn"),
+    biduleFileReadout: document.getElementById("biduleFileReadout"),
+    videoPlayBtn: document.getElementById("videoPlayBtn"),
+    videoPauseBtn: document.getElementById("videoPauseBtn"),
+    videoRestartBtn: document.getElementById("videoRestartBtn"),
+    videoStopBtn: document.getElementById("videoStopBtn"),
+    videoLoopBtn: document.getElementById("videoLoopBtn"),
+    videoTimeLabel: document.getElementById("videoTimeLabel"),
+    videoSeekSlider: document.getElementById("videoSeekSlider"),
+    videoStereoSelect: document.getElementById("videoStereoSelect"),
+    videoYawSlider: document.getElementById("videoYawSlider"),
+    videoYawVal: document.getElementById("videoYawVal"),
+    videoOverlayChk: document.getElementById("videoOverlayChk"),
 };
 
 let client = null;
@@ -76,6 +115,8 @@ let draggingPointerId = null;
 let presetsRendered = false;
 let cardsRendered = false;
 let oscFieldsSynced = false;
+let videoFieldsSynced = false;
+let isSeekingVideo = false;
 const cardElements = new Map();
 
 // Gamepad & Keyboard reticle state
@@ -513,6 +554,74 @@ function syncUiFromState(state) {
         dom.oscIpInput.value = state.osc.ip;
         dom.oscPortInput.value = state.osc.port;
         dom.oscFmtSelect.value = state.osc.format;
+    }
+
+    if (state.video) {
+        syncVideoUiFromState(state.video);
+    }
+}
+
+
+function formatDuration(sec) {
+    const safe = Math.max(0, Math.floor(sec || 0));
+    const m = Math.floor(safe / 60);
+    const s = safe % 60;
+    return `${m}:${String(s).padStart(2, "0")}`;
+}
+
+
+function syncVideoUiFromState(video) {
+    const isVideoMode = video.mode === "video_360";
+    dom.modeChristmasBtn.classList.toggle("active", !isVideoMode);
+    dom.modeVideoBtn.classList.toggle("active", isVideoMode);
+
+    dom.videoStatusBanner.className = `status-banner ${video.status === "ready" || video.status === "preparing" || video.status === "error" ? video.status : ""}`;
+    dom.videoStatusText.textContent = video.status_message || "No 360° video loaded.";
+
+    if (video.status === "ready") {
+        const orderLabel = video.ambisonic_order > 0
+            ? `${video.ambisonic_order}OA (${video.audio_channels}ch)`
+            : `${video.audio_channels}ch`;
+        dom.videoMetaText.textContent = `${video.width}×${video.height} • ${orderLabel} • ${formatDuration(video.duration_sec)}`;
+    } else {
+        dom.videoMetaText.textContent = video.status.toUpperCase();
+    }
+
+    dom.biduleFileReadout.textContent = video.bidule_name
+        ? `Bidule patch: ${video.bidule_name} (${video.bidule_launched ? "launched" : "generated"})`
+        : "Bidule patch: —";
+
+    dom.videoPlayBtn.classList.toggle("active", Boolean(video.playing));
+    dom.videoPauseBtn.classList.toggle("active", video.status === "ready" && !video.playing && video.position_sec > 0.05);
+    dom.videoLoopBtn.classList.toggle("active", Boolean(video.loop));
+    dom.videoLoopBtn.textContent = video.loop ? "Loop: ON" : "Loop: OFF";
+
+    const dur = Math.max(0, video.duration_sec || 0);
+    const pos = Math.max(0, Math.min(dur || video.position_sec || 0, video.position_sec || 0));
+    dom.videoTimeLabel.textContent = `${formatDuration(pos)} / ${formatDuration(dur)}`;
+    if (!isSeekingVideo) {
+        dom.videoSeekSlider.max = dur > 0 ? dur : 100;
+        dom.videoSeekSlider.value = pos;
+    }
+
+    if (document.activeElement !== dom.videoStereoSelect) {
+        dom.videoStereoSelect.value = video.stereo_layout || "mono";
+    }
+    if (document.activeElement !== dom.videoYawSlider) {
+        dom.videoYawSlider.value = video.yaw_offset_deg || 0;
+    }
+    dom.videoYawVal.textContent = `${Math.round(video.yaw_offset_deg || 0)}°`;
+    dom.videoOverlayChk.checked = Boolean(video.overlay_objects);
+
+    if (!videoFieldsSynced) {
+        videoFieldsSynced = true;
+        dom.biduleOscIpInput.value = video.bidule_osc_ip || "127.0.0.1";
+        dom.biduleOscPortInput.value = video.bidule_osc_port || 8000;
+        dom.audioDeviceSelect.value = video.audio_device_preset || "madiface_xt";
+        dom.audioCustomInput.value = video.audio_device_custom || "";
+        dom.audioOffsetInput.value = video.audio_channel_offset || 0;
+        dom.biduleOrderSelect.value = String(video.decoder_order || 0);
+        dom.audioCustomWrap.style.display = dom.audioDeviceSelect.value === "custom" ? "flex" : "none";
     }
 }
 
@@ -1187,15 +1296,304 @@ function setupCalibrationEditor() {
 }
 
 
+async function refreshVideoLibrary() {
+    try {
+        const resp = await fetch("/api/video/library");
+        const data = await resp.json();
+
+        const prevVid = dom.videoLibrarySelect.value;
+        dom.videoLibrarySelect.innerHTML = '<option value="">— Select a local 360° video —</option>';
+        for (const v of data.videos || []) {
+            const opt = document.createElement("option");
+            opt.value = v.path;
+            const cachedTag = v.cached ? " [cached]" : "";
+            opt.textContent = `[${v.folder}] ${v.label} (${v.size_mb} MB)${cachedTag}`;
+            dom.videoLibrarySelect.appendChild(opt);
+        }
+        if (prevVid) {
+            dom.videoLibrarySelect.value = prevVid;
+        }
+
+        const prevLayout = dom.allraLayoutSelect.value;
+        dom.allraLayoutSelect.innerHTML = "";
+        for (const layout of data.layouts || []) {
+            const opt = document.createElement("option");
+            opt.value = layout.filename;
+            opt.textContent = `${layout.filename} (${layout.real_speakers} real spk, O${layout.decoder_order})`;
+            dom.allraLayoutSelect.appendChild(opt);
+        }
+        if (prevLayout) {
+            dom.allraLayoutSelect.value = prevLayout;
+        }
+
+        const prevCal = dom.calFileSelect.value;
+        dom.calFileSelect.innerHTML = "";
+        for (const cal of data.calibrations || []) {
+            const opt = document.createElement("option");
+            opt.value = cal.filename;
+            opt.textContent = `${cal.filename} (${cal.folder})`;
+            dom.calFileSelect.appendChild(opt);
+        }
+        if (prevCal) {
+            dom.calFileSelect.value = prevCal;
+        } else if (calData?.calibration_file) {
+            dom.calFileSelect.value = calData.calibration_file;
+        }
+    } catch (err) {
+        dom.videoStatusText.textContent = `Failed to load library: ${err.message}`;
+    }
+}
+
+
+function collectBiduleSettings() {
+    return {
+        allra_layout_file: dom.allraLayoutSelect.value || "RCF-all-3-rings-decoder.json",
+        audio_device_preset: dom.audioDeviceSelect.value || "madiface_xt",
+        audio_device_custom: dom.audioCustomInput.value.trim(),
+        audio_channel_offset: parseInt(dom.audioOffsetInput.value, 10) || 0,
+        decoder_order: parseInt(dom.biduleOrderSelect.value, 10) || 0,
+        bidule_osc_ip: dom.biduleOscIpInput.value.trim() || "127.0.0.1",
+        bidule_osc_port: parseInt(dom.biduleOscPortInput.value, 10) || 8000,
+    };
+}
+
+
+async function requestVideoLoad(sourcePath) {
+    const cleanPath = (sourcePath || "").trim();
+    if (!cleanPath) {
+        dom.videoStatusBanner.className = "status-banner error";
+        dom.videoStatusText.textContent = "Select a local video, upload one, or paste a file path.";
+        return;
+    }
+
+    const biduleCfg = collectBiduleSettings();
+    client?.sendCommand({ action: "video_settings", ...biduleCfg });
+
+    dom.videoStatusBanner.className = "status-banner preparing";
+    dom.videoStatusText.textContent = "Starting video preparation…";
+    try {
+        const resp = await fetch("/api/video/load", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+                path: cleanPath,
+                ...biduleCfg,
+                auto_launch_bidule: Boolean(dom.videoAutoLaunchChk.checked),
+            }),
+        });
+        const res = await resp.json();
+        if (!res.ok) {
+            dom.videoStatusBanner.className = "status-banner error";
+            dom.videoStatusText.textContent = res.error || "Failed to load video.";
+        }
+    } catch (err) {
+        dom.videoStatusBanner.className = "status-banner error";
+        dom.videoStatusText.textContent = `Load error: ${err.message}`;
+    }
+}
+
+
+function uploadVideoFile(file) {
+    if (!file) {
+        return;
+    }
+    dom.videoUploadWrap.style.display = "block";
+    dom.videoUploadLabel.textContent = `Uploading ${file.name}…`;
+    dom.videoUploadPct.textContent = "0%";
+    dom.videoUploadFill.style.width = "0%";
+
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", "/api/video/upload", true);
+    xhr.setRequestHeader("X-Filename", file.name);
+
+    xhr.upload.onprogress = (evt) => {
+        if (!evt.lengthComputable) {
+            return;
+        }
+        const pct = Math.round((evt.loaded / evt.total) * 100);
+        dom.videoUploadPct.textContent = `${pct}%`;
+        dom.videoUploadFill.style.width = `${pct}%`;
+    };
+
+    xhr.onload = () => {
+        try {
+            const res = JSON.parse(xhr.responseText);
+            if (!res.ok) {
+                dom.videoUploadLabel.textContent = `Upload failed: ${res.error}`;
+                return;
+            }
+            dom.videoUploadLabel.textContent = `Uploaded ${res.filename}`;
+            dom.videoPathInput.value = res.path;
+            refreshVideoLibrary();
+            requestVideoLoad(res.path);
+        } catch (err) {
+            dom.videoUploadLabel.textContent = `Upload parse error: ${err.message}`;
+        }
+    };
+
+    xhr.onerror = () => {
+        dom.videoUploadLabel.textContent = "Network error during upload.";
+    };
+
+    xhr.send(file);
+}
+
+
+function setupVideoControls() {
+    dom.modeChristmasBtn.addEventListener("click", () => {
+        client?.sendCommand({ action: "set_playback_mode", mode: "christmas" });
+    });
+    dom.modeVideoBtn.addEventListener("click", () => {
+        client?.sendCommand({ action: "set_playback_mode", mode: "video_360" });
+    });
+
+    dom.videoDropzone.addEventListener("click", () => dom.videoFileInput.click());
+    dom.videoFileInput.addEventListener("change", () => {
+        if (dom.videoFileInput.files && dom.videoFileInput.files[0]) {
+            uploadVideoFile(dom.videoFileInput.files[0]);
+        }
+    });
+    dom.videoDropzone.addEventListener("dragover", (evt) => {
+        evt.preventDefault();
+        dom.videoDropzone.classList.add("dragover");
+    });
+    dom.videoDropzone.addEventListener("dragleave", () => {
+        dom.videoDropzone.classList.remove("dragover");
+    });
+    dom.videoDropzone.addEventListener("drop", (evt) => {
+        evt.preventDefault();
+        dom.videoDropzone.classList.remove("dragover");
+        const file = evt.dataTransfer?.files?.[0];
+        if (file) {
+            uploadVideoFile(file);
+        }
+    });
+
+    dom.videoLibrarySelect.addEventListener("change", () => {
+        if (dom.videoLibrarySelect.value) {
+            dom.videoPathInput.value = dom.videoLibrarySelect.value;
+        }
+    });
+    dom.videoLoadBtn.addEventListener("click", () => {
+        requestVideoLoad(dom.videoPathInput.value || dom.videoLibrarySelect.value);
+    });
+    dom.videoRefreshBtn.addEventListener("click", () => refreshVideoLibrary());
+
+    dom.audioDeviceSelect.addEventListener("change", () => {
+        dom.audioCustomWrap.style.display = dom.audioDeviceSelect.value === "custom" ? "flex" : "none";
+        client?.sendCommand({ action: "video_settings", ...collectBiduleSettings() });
+    });
+    for (const el of [dom.allraLayoutSelect, dom.biduleOrderSelect, dom.audioOffsetInput, dom.audioCustomInput, dom.biduleOscIpInput, dom.biduleOscPortInput]) {
+        el.addEventListener("change", () => {
+            client?.sendCommand({ action: "video_settings", ...collectBiduleSettings() });
+        });
+    }
+
+    dom.launchBiduleBtn.addEventListener("click", async () => {
+        const cfg = collectBiduleSettings();
+        dom.biduleFileReadout.textContent = "Generating Bidule patch…";
+        try {
+            const resp = await fetch("/api/video/launch_bidule", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ ...cfg, launch: true }),
+            });
+            const res = await resp.json();
+            if (res.ok) {
+                dom.biduleFileReadout.textContent = `Bidule patch: ${res.bidule_name} (${res.message})`;
+            } else {
+                dom.biduleFileReadout.textContent = `Bidule error: ${res.error}`;
+            }
+        } catch (err) {
+            dom.biduleFileReadout.textContent = `Bidule network error: ${err.message}`;
+        }
+    });
+
+    dom.videoPlayBtn.addEventListener("click", () => {
+        client?.sendCommand({ action: "video_transport", transport: "play" });
+    });
+    dom.videoPauseBtn.addEventListener("click", () => {
+        client?.sendCommand({ action: "video_transport", transport: "pause" });
+    });
+    dom.videoRestartBtn.addEventListener("click", () => {
+        client?.sendCommand({ action: "video_transport", transport: "restart" });
+    });
+    dom.videoStopBtn.addEventListener("click", () => {
+        client?.sendCommand({ action: "video_transport", transport: "stop" });
+    });
+    dom.videoLoopBtn.addEventListener("click", () => {
+        const nextLoop = !Boolean(client?.latestState?.video?.loop);
+        client?.sendCommand({ action: "video_settings", loop: nextLoop });
+    });
+
+    dom.videoSeekSlider.addEventListener("pointerdown", () => { isSeekingVideo = true; });
+    dom.videoSeekSlider.addEventListener("input", () => {
+        const target = parseFloat(dom.videoSeekSlider.value) || 0;
+        const dur = client?.latestState?.video?.duration_sec || 0;
+        dom.videoTimeLabel.textContent = `${formatDuration(target)} / ${formatDuration(dur)}`;
+    });
+    dom.videoSeekSlider.addEventListener("change", () => {
+        const target = parseFloat(dom.videoSeekSlider.value) || 0;
+        isSeekingVideo = false;
+        client?.sendCommand({ action: "video_transport", transport: "seek", position_sec: target });
+    });
+    dom.videoSeekSlider.addEventListener("pointerup", () => { isSeekingVideo = false; });
+
+    dom.videoStereoSelect.addEventListener("change", () => {
+        client?.sendCommand({ action: "video_settings", stereo_layout: dom.videoStereoSelect.value });
+    });
+    dom.videoYawSlider.addEventListener("input", () => {
+        const yaw = parseFloat(dom.videoYawSlider.value) || 0;
+        dom.videoYawVal.textContent = `${Math.round(yaw)}°`;
+        client?.sendCommand({ action: "video_settings", yaw_offset_deg: yaw });
+    });
+    dom.videoOverlayChk.addEventListener("change", () => {
+        client?.sendCommand({ action: "video_settings", overlay_objects: Boolean(dom.videoOverlayChk.checked) });
+    });
+
+    dom.calLoadBtn.addEventListener("click", async () => {
+        const filename = dom.calFileSelect.value;
+        if (!filename) {
+            return;
+        }
+        dom.calSaveStatus.textContent = `Loading ${filename}…`;
+        dom.calSaveStatus.style.color = "#8ea4c8";
+        try {
+            const resp = await fetch("/api/calibration/load", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ filename }),
+            });
+            const res = await resp.json();
+            if (res.ok && res.calibration) {
+                calData = res.calibration;
+                calInitialBackup = cloneJson(res.calibration);
+                drawCalCanvas();
+                dom.calSaveStatus.textContent = `Loaded ${filename} across all projectors.`;
+                dom.calSaveStatus.style.color = "#7ef7d4";
+            } else {
+                dom.calSaveStatus.textContent = `Load error: ${res.error}`;
+                dom.calSaveStatus.style.color = "#ff8080";
+            }
+        } catch (err) {
+            dom.calSaveStatus.textContent = `Network error: ${err.message}`;
+            dom.calSaveStatus.style.color = "#ff8080";
+        }
+    });
+}
+
+
 async function init() {
     setupRadarPointerHandlers();
     setupControlHandlers();
     setupCalibrationEditor();
+    setupVideoControls();
 
     const calResp = await fetch("/api/calibration");
     calData = await calResp.json();
     calInitialBackup = cloneJson(calData);
     drawCalCanvas();
+    await refreshVideoLibrary();
 
     client = new ProjectorStateClient(
         (state) => {

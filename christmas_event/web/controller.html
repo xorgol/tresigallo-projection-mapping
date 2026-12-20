@@ -238,18 +238,245 @@
             padding: 7px 9px;
             font-size: 0.84rem;
         }
+        .mode-switch {
+            display: inline-flex;
+            gap: 4px;
+            padding: 3px;
+            border-radius: 9px;
+            background: #0c1220;
+            border: 1px solid var(--border);
+        }
+        .mode-switch .btn {
+            padding: 6px 11px;
+            font-size: 0.8rem;
+            border: none;
+            background: transparent;
+            color: var(--muted);
+        }
+        .mode-switch .btn.active {
+            background: #2c6e6a;
+            color: #fff;
+        }
+        .video-panel {
+            max-width: 1360px;
+            margin: 0 auto 14px auto;
+        }
+        .video-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(290px, 1fr));
+            gap: 12px;
+        }
+        .subcard {
+            background: var(--panel-alt);
+            border: 1px solid var(--border);
+            border-radius: 10px;
+            padding: 12px;
+            display: flex;
+            flex-direction: column;
+            gap: 10px;
+        }
+        .subcard h3 {
+            margin: 0;
+            font-size: 0.84rem;
+            text-transform: uppercase;
+            letter-spacing: 0.05em;
+            color: var(--gold);
+        }
+        .dropzone {
+            border: 1.5px dashed #3a578a;
+            border-radius: 8px;
+            padding: 10px 12px;
+            background: #0c1322;
+            color: var(--muted);
+            font-size: 0.8rem;
+            text-align: center;
+            cursor: pointer;
+        }
+        .dropzone.dragover {
+            border-color: var(--gold);
+            background: #17233a;
+            color: var(--text);
+        }
+        .progress-track {
+            width: 100%;
+            height: 8px;
+            background: #0c1220;
+            border-radius: 999px;
+            overflow: hidden;
+            border: 1px solid var(--border);
+        }
+        .progress-fill {
+            height: 100%;
+            width: 0%;
+            background: linear-gradient(90deg, #48cae4, #2ec4b6);
+            transition: width 0.15s ease;
+        }
+        .status-banner {
+            padding: 8px 12px;
+            border-radius: 8px;
+            background: #0c1220;
+            border: 1px solid var(--border);
+            font-size: 0.82rem;
+            color: var(--muted);
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+        }
+        .status-banner.ready { border-color: #2c7a62; color: #7ef7d4; }
+        .status-banner.preparing { border-color: #8f722c; color: #ffd166; }
+        .status-banner.error { border-color: #843030; color: #ff8080; }
+        .mono {
+            font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+            font-size: 0.78rem;
+        }
     </style>
 </head>
 <body>
     <header>
-        <h1>TRESIGALLO CHRISTMAS SOUNDSCAPE CONTROLLER</h1>
+        <h1>TRESIGALLO IMMERSIVE ROOM CONTROLLER</h1>
         <div class="status-row">
+            <div class="mode-switch" role="group" aria-label="Playback Mode">
+                <button id="modeChristmasBtn" class="btn active">Interactive Christmas</button>
+                <button id="modeVideoBtn" class="btn">360° Ambisonics Video</button>
+            </div>
             <span id="wsStatus" class="pill err">WS: Connecting…</span>
             <span id="gpStatus" class="pill">Gamepad: None</span>
             <button id="audioPreviewBtn" class="btn gold">Enable 3D Audio Preview</button>
             <a class="btn" href="/preview" target="_blank">4-Projector Preview</a>
         </div>
     </header>
+
+    <!-- Full-width 360° Ambisonics Video & Bidule AllRADecoder Panel -->
+    <section class="panel video-panel">
+        <h2>360° Ambisonics Video Playback (Live Projection + Bidule AllRADecoder)</h2>
+
+        <div id="videoStatusBanner" class="status-banner" style="margin-bottom:12px;">
+            <span id="videoStatusText">No 360° video loaded.</span>
+            <span id="videoMetaText" class="mono">—</span>
+        </div>
+
+        <div class="video-grid" style="margin-bottom:12px;">
+            <div class="subcard">
+                <h3>1. Video Source</h3>
+                <div id="videoDropzone" class="dropzone">
+                    Drop a 360° video with Ambisonics audio here, or click to upload (<code>.mp4</code>, <code>.mov</code>, <code>.mkv</code>, <code>.webm</code>)
+                    <input id="videoFileInput" type="file" accept="video/*,.mov,.mp4,.mkv,.webm" style="display:none;" />
+                </div>
+                <div id="videoUploadWrap" style="display:none;">
+                    <div class="slider-label" style="margin-bottom:4px;">
+                        <span id="videoUploadLabel">Uploading…</span>
+                        <strong id="videoUploadPct">0%</strong>
+                    </div>
+                    <div class="progress-track"><div id="videoUploadFill" class="progress-fill"></div></div>
+                </div>
+                <label class="field">
+                    <span>Local Library</span>
+                    <select id="videoLibrarySelect">
+                        <option value="">— Select a local 360° video —</option>
+                    </select>
+                </label>
+                <label class="field">
+                    <span>Source Path</span>
+                    <input id="videoPathInput" type="text" placeholder="/path/to/video_360_ambix.mov" />
+                </label>
+                <div style="display:flex; gap:8px; flex-wrap:wrap;">
+                    <button id="videoLoadBtn" class="btn gold">Load &amp; Prepare Video</button>
+                    <button id="videoRefreshBtn" class="btn">Refresh Library</button>
+                </div>
+            </div>
+
+            <div class="subcard">
+                <h3>2. Plogue Bidule &amp; AllRADecoder</h3>
+                <div class="settings-grid">
+                    <label class="field">
+                        <span>Speaker Layout JSON</span>
+                        <select id="allraLayoutSelect"></select>
+                    </label>
+                    <label class="field">
+                        <span>Decoder Order</span>
+                        <select id="biduleOrderSelect">
+                            <option value="0">Auto from Layout</option>
+                            <option value="1">1st Order (4 ch)</option>
+                            <option value="2">2nd Order (9 ch)</option>
+                            <option value="3">3rd Order (16 ch)</option>
+                            <option value="4">4th Order (25 ch)</option>
+                            <option value="5">5th Order (36 ch)</option>
+                        </select>
+                    </label>
+                </div>
+                <div class="settings-grid">
+                    <label class="field">
+                        <span>Audio Output Device</span>
+                        <select id="audioDeviceSelect">
+                            <option value="madiface_xt">MADIface XT (23804607)(duplex)</option>
+                            <option value="default_output">Default Audio Output</option>
+                            <option value="custom">Custom Device</option>
+                            <option value="unconnected">Unconnected (manual patch)</option>
+                        </select>
+                    </label>
+                    <label class="field">
+                        <span>Channel Offset</span>
+                        <input id="audioOffsetInput" type="number" min="0" max="160" step="1" value="0" />
+                    </label>
+                </div>
+                <label id="audioCustomWrap" class="field" style="display:none;">
+                    <span>Custom Bidule Device Name</span>
+                    <input id="audioCustomInput" type="text" placeholder="Exact device name in Bidule" />
+                </label>
+                <div class="settings-grid">
+                    <label class="field">
+                        <span>Bidule OSC IP</span>
+                        <input id="biduleOscIpInput" type="text" value="127.0.0.1" />
+                    </label>
+                    <label class="field">
+                        <span>Bidule OSC Port</span>
+                        <input id="biduleOscPortInput" type="number" min="1" max="65535" value="8000" />
+                    </label>
+                </div>
+                <div style="display:flex; gap:10px; align-items:center; flex-wrap:wrap;">
+                    <label style="display:inline-flex; align-items:center; gap:6px; font-size:0.8rem; color:var(--muted); cursor:pointer;">
+                        <input id="videoAutoLaunchChk" type="checkbox" checked />
+                        Auto-launch Bidule on load
+                    </label>
+                    <button id="launchBiduleBtn" class="btn">Generate &amp; Launch Bidule</button>
+                </div>
+                <div id="biduleFileReadout" class="mono" style="color:var(--muted);">Bidule patch: —</div>
+            </div>
+        </div>
+
+        <div class="subcard">
+            <h3>3. Live Transport &amp; Projection</h3>
+            <div style="display:flex; flex-wrap:wrap; align-items:center; gap:8px;">
+                <button id="videoPlayBtn" class="btn gold">▶ Play</button>
+                <button id="videoPauseBtn" class="btn">⏸ Pause</button>
+                <button id="videoRestartBtn" class="btn">⏮ Restart</button>
+                <button id="videoStopBtn" class="btn danger">⏹ Stop</button>
+                <button id="videoLoopBtn" class="btn">Loop: OFF</button>
+                <span id="videoTimeLabel" class="mono" style="margin-left:auto; color:var(--text);">0:00 / 0:00</span>
+            </div>
+            <input id="videoSeekSlider" type="range" min="0" max="100" step="0.1" value="0" />
+            <div class="control-grid">
+                <label class="field">
+                    <span>Stereo Layout</span>
+                    <select id="videoStereoSelect">
+                        <option value="mono">Mono 2:1 Equirectangular</option>
+                        <option value="top_bottom">Top-Bottom Stereo (top eye)</option>
+                        <option value="side_by_side">Side-by-Side Stereo (left eye)</option>
+                    </select>
+                </label>
+                <label class="slider-row">
+                    <span class="slider-label">Video Yaw Offset <strong id="videoYawVal">0°</strong></span>
+                    <input id="videoYawSlider" type="range" min="-180" max="180" step="1" value="0" />
+                </label>
+                <label style="display:inline-flex; align-items:center; gap:7px; font-size:0.84rem; color:var(--muted); cursor:pointer; align-self:center;">
+                    <input id="videoOverlayChk" type="checkbox" />
+                    Overlay Christmas Sound Objects
+                </label>
+            </div>
+        </div>
+    </section>
 
     <main class="layout">
         <!-- Left column: 360 Octagonal Room Radar -->
@@ -415,6 +642,13 @@
                 <div style="background:var(--panel-alt); border:1px solid var(--border); border-radius:10px; padding:12px;">
                     <div style="font-size:0.82rem; color:var(--muted); margin-bottom:8px;">
                         Active source: <strong id="calSourceFile" style="color:var(--text);">—</strong>
+                    </div>
+                    <div class="settings-grid" style="margin-bottom:10px;">
+                        <label class="field">
+                            <span>Load Existing JSON</span>
+                            <select id="calFileSelect"></select>
+                        </label>
+                        <button id="calLoadBtn" class="btn">Load Calibration</button>
                     </div>
                     <div class="settings-grid">
                         <label class="field">

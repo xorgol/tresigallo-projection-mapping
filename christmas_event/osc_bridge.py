@@ -6,6 +6,7 @@ import threading
 from typing import Callable, List, Optional, Tuple, Union
 
 from config import (
+    BiduleTransportAction,
     DEFAULT_OSC_IN_PORT,
     DEFAULT_OSC_OUT_PORT,
     DEFAULT_OSC_TARGET_IP,
@@ -168,6 +169,44 @@ class OscSender:
     def send_bidule_transport(self, module_name: str, playing: bool) -> None:
         """Send a Plogue Bidule Audio File Player /Play command (1 = play, 0 = stop)."""
         self.send_raw(f"/{module_name}/Play", 1 if playing else 0)
+
+    def _send_raw_to(self, ip: str, port: int, address: str, value: OscArg) -> None:
+        """Send one OSC message directly to a specific UDP target without mutating defaults."""
+        packet = encode_osc_message(address, value)
+        target_ip = str(ip).strip() or DEFAULT_OSC_TARGET_IP
+        try:
+            self._socket.sendto(packet, (target_ip, int(port)))
+        except OSError:
+            pass
+
+    def send_bidule_video_command(
+        self,
+        ip: str,
+        port: int,
+        module_name: str,
+        action: BiduleTransportAction,
+        seek_norm: float = 0.0,
+    ) -> None:
+        """Send transport and seek OSC messages to Bidule's 360 video Audio File Player."""
+        base = f"/{module_name}"
+        if action == BiduleTransportAction.PLAY:
+            self._send_raw_to(ip, port, f"{base}/Play", 1)
+            return
+
+        if action in (BiduleTransportAction.PAUSE, BiduleTransportAction.STOP):
+            self._send_raw_to(ip, port, f"{base}/Play", 0)
+            if action == BiduleTransportAction.STOP:
+                self._send_raw_to(ip, port, f"{base}/audiofile_seek", 0)
+            return
+
+        if action == BiduleTransportAction.RESTART:
+            self._send_raw_to(ip, port, f"{base}/audiofile_seek", 0)
+            self._send_raw_to(ip, port, f"{base}/Play", 1)
+            return
+
+        clamped_seek = max(0.0, min(1.0, float(seek_norm)))
+        seek_val: OscArg = 0 if clamped_seek <= 0.0 else clamped_seek
+        self._send_raw_to(ip, port, f"{base}/audiofile_seek", seek_val)
 
     def close(self) -> None:
         """Close the underlying UDP socket."""

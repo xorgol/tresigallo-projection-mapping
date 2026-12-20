@@ -6,20 +6,28 @@ from dataclasses import dataclass
 import hashlib
 import json
 import math
+from pathlib import Path
 import struct
 import threading
 import time
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 from config import (
+    AudioDevicePreset,
     AzimuthDirection,
     BIDULE_PLAYER_MODULE_BY_OBJECT,
+    BIDULE_VIDEO_PLAYER_NAME,
+    BiduleTransportAction,
     BlackoutMode,
+    DEFAULT_ALLRA_LAYOUT_PATH,
     DEFAULT_AURORA_INTENSITY,
+    DEFAULT_BIDULE_OSC_PORT,
+    DEFAULT_OSC_TARGET_IP,
     DEFAULT_ROOM_YAW_OFFSET_DEG,
     DEFAULT_SNOW_INTENSITY,
     DEFAULT_SOUND_OBJECTS,
     DEFAULT_WS_PORT,
+    LoopMode,
     MAX_ELEVATION_DEG,
     MAX_GAIN_DB,
     MIN_ELEVATION_DEG,
@@ -27,9 +35,12 @@ from config import (
     MuteState,
     OrbitMode,
     OscFormat,
+    PlaybackMode,
     SCENE_PRESETS,
     SIMULATION_DT,
     SoundObjectKind,
+    StereoLayout,
+    VideoPrepStatus,
 )
 from osc_bridge import OscArg, OscSender
 
@@ -50,6 +61,9 @@ WS_HANDSHAKE_MAX_BYTES = 16384
 DEG_CIRCLE = 360.0
 DEG_HALF_CIRCLE = 180.0
 CURSOR_TIMEOUT_SEC = 12.0
+VIDEO_START_SEEK_THRESHOLD_SEC = 0.01
+DEFAULT_VIDEO_FPS = 30.0
+MAX_DECODER_ORDER_OVERRIDE = 7
 
 
 def wrap_azimuth_deg(azimuth_deg: float) -> float:
@@ -113,6 +127,93 @@ class SoundObjectState:
         }
 
 
+@dataclass
+class VideoPlaybackState:
+    """Synchronized state for live 360-degree video projection and Bidule playback."""
+
+    mode: PlaybackMode = PlaybackMode.INTERACTIVE_CHRISTMAS
+    status: VideoPrepStatus = VideoPrepStatus.IDLE
+    status_message: str = "No 360° video loaded"
+    video_id: str = ""
+    title: str = ""
+    source_path: str = ""
+    video_url: str = ""
+    wav_path: str = ""
+    bidule_path: str = ""
+    bidule_launched: bool = False
+    width: int = 0
+    height: int = 0
+    duration_sec: float = 0.0
+    fps: float = DEFAULT_VIDEO_FPS
+    audio_channels: int = 0
+    ambisonic_order: int = 0
+    stereo_layout: StereoLayout = StereoLayout.MONO
+    playing: bool = False
+    loop_mode: LoopMode = LoopMode.ONCE
+    position_sec: float = 0.0
+    sync_epoch: int = 0
+    yaw_offset_deg: float = 0.0
+    overlay_objects: bool = False
+    bidule_osc_ip: str = DEFAULT_OSC_TARGET_IP
+    bidule_osc_port: int = DEFAULT_BIDULE_OSC_PORT
+    bidule_player_name: str = BIDULE_VIDEO_PLAYER_NAME
+    allra_layout_file: str = DEFAULT_ALLRA_LAYOUT_PATH.name
+    audio_device_preset: AudioDevicePreset = AudioDevicePreset.MADIFACE_XT
+    audio_device_custom: str = ""
+    audio_channel_offset: int = 0
+    decoder_order: int = 0
+
+    def to_dict(self) -> Dict[str, Any]:
+        """Serialize video playback state for WebSocket and REST transport."""
+        return {
+            "mode": self.mode.value,
+            "status": self.status.value,
+            "status_message": self.status_message,
+            "video_id": self.video_id,
+            "title": self.title,
+            "source_path": self.source_path,
+            "video_url": self.video_url,
+            "wav_path": self.wav_path,
+            "bidule_path": self.bidule_path,
+            "bidule_name": Path(self.bidule_path).name if self.bidule_path else "",
+            "bidule_launched": self.bidule_launched,
+            "width": self.width,
+            "height": self.height,
+            "duration_sec": round(self.duration_sec, 3),
+            "fps": round(self.fps, 3),
+            "audio_channels": self.audio_channels,
+            "ambisonic_order": self.ambisonic_order,
+            "stereo_layout": self.stereo_layout.value,
+            "playing": self.playing,
+            "loop": self.loop_mode == LoopMode.LOOP,
+            "loop_mode": self.loop_mode.value,
+            "position_sec": round(self.position_sec, 3),
+            "sync_epoch": self.sync_epoch,
+            "yaw_offset_deg": round(self.yaw_offset_deg, 2),
+            "overlay_objects": self.overlay_objects,
+            "bidule_osc_ip": self.bidule_osc_ip,
+            "bidule_osc_port": self.bidule_osc_port,
+            "bidule_player_name": self.bidule_player_name,
+            "allra_layout_file": self.allra_layout_file,
+            "audio_device_preset": self.audio_device_preset.value,
+            "audio_device_custom": self.audio_device_custom,
+            "audio_channel_offset": self.audio_channel_offset,
+            "decoder_order": self.decoder_order,
+        }
+
+
+BiduleVideoOscMsg = Tuple[str, int, str, BiduleTransportAction, float]
+
+
+def _parse_enum(enum_cls: Any, raw_value: Any, fallback: Any) -> Any:
+    """Safely parse a string into an Enum member, returning fallback on mismatch."""
+    raw = str(raw_value or "").strip()
+    for member in enum_cls:
+        if member.value == raw:
+            return member
+    return fallback
+
+
 class EventStateStore:
     """Thread-safe central state for sound objects, controller reticle, and OSC."""
 
@@ -155,6 +256,8 @@ class EventStateStore:
         self._room_yaw_offset_deg = DEFAULT_ROOM_YAW_OFFSET_DEG
         self._azimuth_direction = AzimuthDirection.STANDARD_IEM
 
+        self._video = VideoPlaybackState()
+
         self._sim_time = 0.0
         self._state_version = 1
 
@@ -189,15 +292,110 @@ class EventStateStore:
                     "port": osc_port,
                     "format": osc_fmt.value,
                 },
+                "video": self._video.to_dict(),
                 "presets": [
                     {"id": key, "label": val["label"]}
                     for key, val in SCENE_PRESETS.items()
                 ],
             }
 
+    def get_video_state_copy(self) -> Dict[str, Any]:
+        """Return a thread-safe snapshot dict of the current 360 video state."""
+        with self._lock:
+            return self._video.to_dict()
+
+    def set_video_preparing(self, title: str, source_path: str, message: str) -> None:
+        """Mark video preparation in progress with a user-facing status message."""
+        with self._lock:
+            self._video.status = VideoPrepStatus.PREPARING
+            self._video.status_message = message
+            if title:
+                self._video.title = title
+            if source_path:
+                self._video.source_path = source_path
+            self._state_version += 1
+
+    def set_video_status_message(self, message: str) -> None:
+        """Update the progress message shown during background video preparation."""
+        with self._lock:
+            self._video.status_message = message
+            self._state_version += 1
+
+    def set_video_ready(
+        self,
+        asset: Any,
+        bidule_path: Optional[Path],
+        bidule_launched: bool,
+        status_message: str = "",
+    ) -> None:
+        """Activate a prepared 360 video asset and switch the projectors to video mode."""
+        with self._lock:
+            v = self._video
+            v.status = VideoPrepStatus.READY
+            v.mode = PlaybackMode.VIDEO_360
+            v.video_id = asset.video_id
+            v.title = asset.title
+            v.source_path = str(asset.source_path)
+            v.video_url = asset.web_video_url
+            v.wav_path = str(asset.wav_path) if asset.wav_path else ""
+            v.bidule_path = str(bidule_path) if bidule_path else ""
+            v.bidule_launched = bidule_launched
+            v.width = asset.width
+            v.height = asset.height
+            v.duration_sec = asset.duration_sec
+            v.fps = asset.fps
+            v.audio_channels = asset.audio_channels
+            v.ambisonic_order = asset.ambisonic_order
+            v.stereo_layout = asset.stereo_layout
+            v.playing = False
+            v.position_sec = 0.0
+            v.sync_epoch += 1
+            v.status_message = status_message or f"Ready: {asset.title}"
+            self._state_version += 1
+
+    def set_video_error(self, message: str) -> None:
+        """Record a video preparation error without crashing active projections."""
+        with self._lock:
+            self._video.status = VideoPrepStatus.ERROR
+            self._video.status_message = message
+            self._video.playing = False
+            self._state_version += 1
+
+    def set_video_bidule_info(
+        self,
+        bidule_path: Path,
+        launched: bool,
+        layout_name: str,
+        device_preset: AudioDevicePreset,
+        custom_device: str,
+        channel_offset: int,
+        decoder_order: int,
+        status_message: str = "",
+    ) -> None:
+        """Update Bidule layout metadata after regenerating or launching a .bidule patch."""
+        with self._lock:
+            v = self._video
+            v.bidule_path = str(bidule_path)
+            v.bidule_launched = launched
+            v.allra_layout_file = layout_name
+            v.audio_device_preset = device_preset
+            v.audio_device_custom = custom_device
+            v.audio_channel_offset = max(0, int(channel_offset))
+            v.decoder_order = max(0, min(MAX_DECODER_ORDER_OVERRIDE, int(decoder_order)))
+            if status_message:
+                v.status_message = status_message
+            self._state_version += 1
+
+    def _flush_bidule_video_osc(self, messages: List[BiduleVideoOscMsg]) -> None:
+        for ip, port, module_name, action, seek_norm in messages:
+            self._osc_sender.send_bidule_video_command(
+                ip, port, module_name, action, seek_norm
+            )
+
     def tick_simulation(self, dt: float) -> Tuple[bool, List[Tuple[int, float, float, float, MuteState]]]:
-        """Advance orbiting objects, compute energy pulses, and collect dirty OSC updates."""
+        """Advance orbiting objects, video timeline, and collect dirty OSC updates."""
         osc_updates: List[Tuple[int, float, float, float, MuteState]] = []
+        bidule_osc: List[BiduleVideoOscMsg] = []
         now = time.monotonic()
 
         with self._lock:
@@ -239,10 +437,41 @@ class EventStateStore:
                     )
                     obj.dirty_osc = False
 
+            v = self._video
+            if v.mode == PlaybackMode.VIDEO_360 and v.playing:
+                v.position_sec += dt
+                if v.duration_sec > 0.0 and v.position_sec >= v.duration_sec:
+                    if v.loop_mode == LoopMode.LOOP:
+                        v.position_sec = 0.0
+                        v.sync_epoch += 1
+                        bidule_osc.append(
+                            (
+                                v.bidule_osc_ip,
+                                v.bidule_osc_port,
+                                v.bidule_player_name,
+                                BiduleTransportAction.RESTART,
+                                0.0,
+                            )
+                        )
+                    else:
+                        v.playing = False
+                        v.position_sec = v.duration_sec
+                        v.sync_epoch += 1
+                        bidule_osc.append(
+                            (
+                                v.bidule_osc_ip,
+                                v.bidule_osc_port,
+                                v.bidule_player_name,
+                                BiduleTransportAction.STOP,
+                                0.0,
+                            )
+                        )
+
             self._state_version += 1
 
         for ch, az, el, gain_db, mute in osc_updates:
             self._osc_sender.send_object_parameters(ch, az, el, gain_db, mute)
+        self._flush_bidule_video_osc(bidule_osc)
 
         return True, osc_updates
 
@@ -291,6 +520,7 @@ class EventStateStore:
             return {"ok": False, "error": "Missing command action."}
 
         osc_to_send: List[Tuple[int, float, float, float, MuteState]] = []
+        bidule_video_osc: List[BiduleVideoOscMsg] = []
 
         with self._lock:
             if action == "move_object":
@@ -315,6 +545,12 @@ class EventStateStore:
                 self._cmd_update_osc(cmd)
             elif action == "bidule_transport":
                 self._cmd_bidule_transport(cmd)
+            elif action == "set_playback_mode":
+                self._cmd_set_playback_mode(cmd, bidule_video_osc)
+            elif action == "video_transport":
+                self._cmd_video_transport(cmd, bidule_video_osc)
+            elif action == "video_settings":
+                self._cmd_video_settings(cmd)
             else:
                 return {"ok": False, "error": f"Unknown action: {action}"}
 
@@ -334,6 +570,7 @@ class EventStateStore:
 
         for ch, az, el, gain_db, mute in osc_to_send:
             self._osc_sender.send_object_parameters(ch, az, el, gain_db, mute)
+        self._flush_bidule_video_osc(bidule_video_osc)
 
         return {"ok": True, "state": self.get_snapshot()}
 
@@ -505,6 +742,129 @@ class EventStateStore:
             module_name = BIDULE_PLAYER_MODULE_BY_OBJECT.get(obj_id)
             if module_name:
                 self._osc_sender.send_bidule_transport(module_name, playing)
+
+    def _cmd_set_playback_mode(
+        self, cmd: Dict[str, Any], bidule_osc: List[BiduleVideoOscMsg]
+    ) -> None:
+        """Switch projection between interactive Christmas visuals and 360 video."""
+        new_mode = _parse_enum(
+            PlaybackMode, cmd.get("mode"), PlaybackMode.INTERACTIVE_CHRISTMAS
+        )
+        v = self._video
+        if v.mode == PlaybackMode.VIDEO_360 and new_mode != PlaybackMode.VIDEO_360:
+            if v.playing:
+                v.playing = False
+                v.sync_epoch += 1
+                bidule_osc.append(
+                    (
+                        v.bidule_osc_ip,
+                        v.bidule_osc_port,
+                        v.bidule_player_name,
+                        BiduleTransportAction.PAUSE,
+                        0.0,
+                    )
+                )
+        v.mode = new_mode
+
+    def _cmd_video_transport(
+        self, cmd: Dict[str, Any], bidule_osc: List[BiduleVideoOscMsg]
+    ) -> None:
+        """Synchronize 360 video transport commands with Plogue Bidule via OSC."""
+        v = self._video
+        if v.status != VideoPrepStatus.READY:
+            return
+
+        raw_transport = cmd.get("transport", BiduleTransportAction.PLAY.value)
+        action = _parse_enum(BiduleTransportAction, raw_transport, BiduleTransportAction.PLAY)
+
+        if action == BiduleTransportAction.PLAY:
+            v.mode = PlaybackMode.VIDEO_360
+            v.playing = True
+            v.sync_epoch += 1
+            if v.position_sec <= VIDEO_START_SEEK_THRESHOLD_SEC:
+                bidule_osc.append(
+                    (v.bidule_osc_ip, v.bidule_osc_port, v.bidule_player_name, BiduleTransportAction.RESTART, 0.0)
+                )
+                return
+            bidule_osc.append(
+                (v.bidule_osc_ip, v.bidule_osc_port, v.bidule_player_name, BiduleTransportAction.PLAY, 0.0)
+            )
+            return
+
+        if action == BiduleTransportAction.PAUSE:
+            v.playing = False
+            v.sync_epoch += 1
+            bidule_osc.append(
+                (v.bidule_osc_ip, v.bidule_osc_port, v.bidule_player_name, BiduleTransportAction.PAUSE, 0.0)
+            )
+            return
+
+        if action == BiduleTransportAction.STOP:
+            v.playing = False
+            v.position_sec = 0.0
+            v.sync_epoch += 1
+            bidule_osc.append(
+                (v.bidule_osc_ip, v.bidule_osc_port, v.bidule_player_name, BiduleTransportAction.STOP, 0.0)
+            )
+            return
+
+        if action == BiduleTransportAction.RESTART:
+            v.mode = PlaybackMode.VIDEO_360
+            v.playing = True
+            v.position_sec = 0.0
+            v.sync_epoch += 1
+            bidule_osc.append(
+                (v.bidule_osc_ip, v.bidule_osc_port, v.bidule_player_name, BiduleTransportAction.RESTART, 0.0)
+            )
+            return
+
+        target_pos = float(cmd.get("position_sec", v.position_sec))
+        max_pos = v.duration_sec if v.duration_sec > 0.0 else max(target_pos, 0.0)
+        v.position_sec = clamp(target_pos, 0.0, max_pos)
+        v.sync_epoch += 1
+        seek_norm = (v.position_sec / v.duration_sec) if v.duration_sec > 0.0 else 0.0
+        bidule_osc.append(
+            (v.bidule_osc_ip, v.bidule_osc_port, v.bidule_player_name, BiduleTransportAction.SEEK, seek_norm)
+        )
+        bidule_osc.append(
+            (
+                v.bidule_osc_ip,
+                v.bidule_osc_port,
+                v.bidule_player_name,
+                BiduleTransportAction.PLAY if v.playing else BiduleTransportAction.PAUSE,
+                0.0,
+            )
+        )
+
+    def _cmd_video_settings(self, cmd: Dict[str, Any]) -> None:
+        """Update 360 video projection options and Bidule AllRADecoder preferences."""
+        v = self._video
+        if "loop" in cmd:
+            v.loop_mode = LoopMode.LOOP if bool(cmd["loop"]) else LoopMode.ONCE
+        if "loop_mode" in cmd:
+            v.loop_mode = _parse_enum(LoopMode, cmd["loop_mode"], v.loop_mode)
+        if "stereo_layout" in cmd:
+            v.stereo_layout = _parse_enum(StereoLayout, cmd["stereo_layout"], v.stereo_layout)
+        if "yaw_offset_deg" in cmd:
+            v.yaw_offset_deg = wrap_azimuth_deg(float(cmd["yaw_offset_deg"]))
+        if "overlay_objects" in cmd:
+            v.overlay_objects = bool(cmd["overlay_objects"])
+        if "bidule_osc_ip" in cmd:
+            v.bidule_osc_ip = str(cmd["bidule_osc_ip"]).strip() or DEFAULT_OSC_TARGET_IP
+        if "bidule_osc_port" in cmd:
+            v.bidule_osc_port = max(1, min(65535, int(cmd["bidule_osc_port"])))
+        if "allra_layout_file" in cmd:
+            v.allra_layout_file = str(cmd["allra_layout_file"]).strip() or v.allra_layout_file
+        if "audio_device_preset" in cmd:
+            v.audio_device_preset = _parse_enum(
+                AudioDevicePreset, cmd["audio_device_preset"], v.audio_device_preset
+            )
+        if "audio_device_custom" in cmd:
+            v.audio_device_custom = str(cmd["audio_device_custom"]).strip()
+        if "audio_channel_offset" in cmd:
+            v.audio_channel_offset = max(0, int(cmd["audio_channel_offset"]))
+        if "decoder_order" in cmd:
+            v.decoder_order = max(0, min(MAX_DECODER_ORDER_OVERRIDE, int(cmd["decoder_order"])))
 
 
 def _encode_ws_frame(opcode: int, payload: bytes) -> bytes:

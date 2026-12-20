@@ -6,21 +6,26 @@ Projection mapping, synchronized multi-projector playback, and real-time interac
 
 ```text
 .
-├── christmas_event/                # Real-time WebGL2 projection & interactive soundscape
-│   ├── config.py                   # Room constants, projector UUIDs, sound objects, presets
+├── christmas_event/                # Real-time WebGL2 projection, 360° video & soundscape
+│   ├── config.py                   # Room constants, enums, sound objects, Bidule defaults
 │   ├── geometry.py                 # Pure-Python 3×3 homography solver & JSON save/reload
 │   ├── osc_bridge.py               # Zero-dependency UDP OSC sender & listener
 │   ├── ws_hub.py                   # Thread-safe 60 Hz state store & RFC 6455 WebSocket hub
-│   ├── server.py                   # HTTP server, REST API, live calibration, kiosk launcher
+│   ├── bidule_builder.py           # Zero-dependency .bidule + VST3 AllRADecoder generator
+│   ├── video_pipeline.py           # ffprobe/ffmpeg Ambisonics extractor & web MP4 cache
+│   ├── server.py                   # Streaming HTTP server, REST API, upload, kiosk launcher
+│   ├── calibration_tuned.json      # Tuned live projection calibration JSON
+│   ├── layouts/
+│   │   └── RCF-all-3-rings-decoder.json # Latest 33-ch AllRADecoder loudspeaker layout
 │   ├── generate_christmas_stems.py # Offline NumPy synth for 6 seamless looping WAV stems
 │   ├── start_christmas_event.command
 │   ├── BIDULE_SETUP.md             # Plogue Bidule & IEM MultiEncoder wiring guide
 │   ├── audio/                      # Generated 48 kHz 24-bit mono WAV stems (gitignored)
 │   └── web/
-│       ├── shared_projection.js    # WebGL2 fragment-shader mapper & WS client
+│       ├── shared_projection.js    # WebGL2 fragment-shader mapper, video sync & WS client
 │       ├── projector.html          # Fullscreen projector view (/projector/<1e2|3e4|5e6|7e8>)
 │       ├── preview.html            # 2×2 live operator preview (/preview)
-│       ├── controller.html         # Touch/Gamepad controller + Live Corner Calibration editor
+│       ├── controller.html         # Video + Bidule launcher, radar & Live Calibration UI
 │       └── controller.js
 ├── master_player.py                # Multi-mpv IPC playback engine + mobile Web UI + Bidule OSC
 ├── projection_mapper.py            # Offline 360° → 4-projector homography mapper (walls only)
@@ -65,9 +70,18 @@ python3 christmas_event/server.py --mode projectors
 
 On the Mac Studio you can also double-click `christmas_event/start_christmas_event.command`.
 
-### 3. Interfaces & Controls
+### 3. Live 360° Ambisonics Video Playback & Bidule AllRADecoder
 
-- **`/controller`**: Touch/mouse 360° octagonal room radar, Gamepad/Joystick support (`L-Stick` aim, `A/Cross` pick/release, `X` cycle, `Y` mute, `R-Stick` gain, `Start` auto-orbit), keyboard fallback (`Arrows`/`Space`/`Tab`), Web Audio API **HRTF 3D audio preview**, scene presets, OSC target settings, and the **Live Corner Calibration** editor (drag corners or nudge by pixel, toggle wireframe across all projectors, and save to a new `.json` file).
+From **`/controller`**, switch to **360° Ambisonics Video** mode to project any 360° equirectangular video live through the active calibration JSON (requires `ffmpeg`/`ffprobe` in `PATH`):
+
+1. **Upload or pick a video** (`.mp4`, `.mov`, `.mkv`, `.webm`) from disk or the workspace library.
+2. The server automatically extracts the embedded Ambisonics track to a 48 kHz 24-bit PCM RF64 WAV (handling 4-ch `ambisonic 1` headers), prepares a muted fast-start MP4 for WebGL2 texture streaming (with HTTP 206 Range support), and caches both under `christmas_event/video_cache/`.
+3. `bidule_builder.py` generates a Plogue Bidule patch (`.bidule`) under `christmas_event/bidule_generated/` wiring `AudioFileInput_N` (`Audio_File_Player_Video`) → IEM **AllRADecoder (VST3)** pre-loaded with the selected layout JSON (default: `RCF-all-3-rings-decoder.json`) → configured audio output device (default: `MADIface XT (23804607)(duplex)`, skipping imaginary speakers), and launches it on macOS.
+4. Play, pause, restart, loop, and scrub stay drift-locked across all 4 projector views and Plogue Bidule via OSC (`127.0.0.1:8000`).
+
+### 4. Interfaces & Controls
+
+- **`/controller`**: Mode switcher (`Interactive Christmas` / `360° Ambisonics Video`), video upload & Bidule AllRADecoder launcher, touch/mouse 360° octagonal room radar, Gamepad/Joystick support (`L-Stick` aim, `A/Cross` pick/release, `X` cycle, `Y` mute, `R-Stick` gain, `Start` auto-orbit), keyboard fallback (`Arrows`/`Space`/`Tab`), Web Audio API **HRTF 3D audio preview**, scene presets, OSC target settings, and the **Live Corner Calibration** editor (load existing JSON, drag corners or nudge by pixel, toggle wireframe across all projectors, and save to a new `.json` file).
 - **`/preview`**: Live 2×2 calibrated WebGL2 preview of all 4 projectors (`1e2`, `3e4`, `5e6`, `7e8`).
 - **`/projector/<id>`**: Borderless fullscreen output for each physical projector (`H` wireframe, `F` fullscreen).
 
