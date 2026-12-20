@@ -1,0 +1,434 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+    <title>Tresigallo Christmas Controller</title>
+    <style>
+        :root {
+            --bg: #080b14;
+            --panel: #111828;
+            --panel-alt: #172035;
+            --border: #253452;
+            --text: #edf3fc;
+            --muted: #8ea4c8;
+            --gold: #ffd166;
+            --cyan: #48cae4;
+            --danger: #e63946;
+            --success: #2ec4b6;
+        }
+        * { box-sizing: border-box; }
+        body {
+            margin: 0;
+            padding: 14px;
+            background: var(--bg);
+            color: var(--text);
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+            -webkit-tap-highlight-color: transparent;
+        }
+        header {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            justify-content: space-between;
+            gap: 10px;
+            padding: 12px 16px;
+            margin-bottom: 14px;
+            background: var(--panel);
+            border: 1px solid var(--border);
+            border-radius: 12px;
+        }
+        h1 {
+            margin: 0;
+            font-size: 1.15rem;
+            letter-spacing: 0.05em;
+            color: var(--gold);
+        }
+        .status-row {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            gap: 8px;
+        }
+        .pill {
+            padding: 5px 10px;
+            border-radius: 999px;
+            font-size: 0.78rem;
+            background: var(--panel-alt);
+            border: 1px solid var(--border);
+            color: var(--muted);
+        }
+        .pill.live { color: #7ef7d4; border-color: #2c7a62; }
+        .pill.err { color: #ff8080; border-color: #843030; }
+        .pill.gp-on { color: #ffd166; border-color: #8f722c; }
+        button, select, input {
+            font-family: inherit;
+        }
+        .btn {
+            background: #1d2d4a;
+            color: var(--text);
+            border: 1px solid #35507d;
+            border-radius: 8px;
+            padding: 8px 13px;
+            font-size: 0.85rem;
+            font-weight: 600;
+            cursor: pointer;
+            text-decoration: none;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            gap: 6px;
+        }
+        .btn:hover { background: #263b61; }
+        .btn.active { background: #2c6e6a; border-color: #48cae4; color: #fff; }
+        .btn.gold { background: #664d14; border-color: var(--gold); color: #fff6d6; }
+        .btn.danger { background: #681c26; border-color: var(--danger); color: #ffe3e6; }
+        .layout {
+            display: grid;
+            grid-template-columns: minmax(300px, 470px) minmax(300px, 1fr);
+            gap: 14px;
+            max-width: 1360px;
+            margin: 0 auto;
+        }
+        @media (max-width: 920px) {
+            .layout { grid-template-columns: 1fr; }
+        }
+        .panel {
+            background: var(--panel);
+            border: 1px solid var(--border);
+            border-radius: 12px;
+            padding: 14px;
+        }
+        .panel h2 {
+            margin: 0 0 10px 0;
+            font-size: 0.95rem;
+            text-transform: uppercase;
+            letter-spacing: 0.06em;
+            color: var(--cyan);
+            border-bottom: 1px solid var(--border);
+            padding-bottom: 8px;
+        }
+        .radar-wrap {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            gap: 10px;
+        }
+        #radarCanvas {
+            width: 100%;
+            max-width: 430px;
+            aspect-ratio: 1 / 1;
+            touch-action: none;
+            cursor: crosshair;
+            border-radius: 10px;
+            background: #060912;
+            border: 1px solid #1d2942;
+        }
+        .hint {
+            font-size: 0.78rem;
+            color: var(--muted);
+            text-align: center;
+            line-height: 1.4;
+        }
+        .stack { display: flex; flex-direction: column; gap: 12px; }
+        .obj-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+            gap: 10px;
+        }
+        .obj-card {
+            background: var(--panel-alt);
+            border: 1px solid var(--border);
+            border-radius: 10px;
+            padding: 10px 12px;
+            cursor: pointer;
+            transition: border-color 0.15s, transform 0.1s;
+        }
+        .obj-card.selected {
+            border-color: var(--gold);
+            box-shadow: 0 0 0 1px rgba(255, 209, 102, 0.35);
+        }
+        .obj-card.muted { opacity: 0.58; }
+        .obj-head {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 6px;
+            margin-bottom: 6px;
+        }
+        .obj-title {
+            display: flex;
+            align-items: center;
+            gap: 7px;
+            font-weight: 700;
+            font-size: 0.92rem;
+        }
+        .swatch {
+            width: 12px;
+            height: 12px;
+            border-radius: 50%;
+            flex-shrink: 0;
+        }
+        .obj-coords {
+            font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+            font-size: 0.76rem;
+            color: var(--muted);
+            margin-bottom: 8px;
+        }
+        .obj-actions {
+            display: flex;
+            gap: 6px;
+            flex-wrap: wrap;
+        }
+        .mini-btn {
+            background: #233252;
+            color: var(--text);
+            border: 1px solid #354b7a;
+            border-radius: 6px;
+            padding: 4px 8px;
+            font-size: 0.74rem;
+            cursor: pointer;
+        }
+        .mini-btn.on { background: #2c6e6a; border-color: #48cae4; }
+        .mini-btn.mute-on { background: #73232e; border-color: #e63946; }
+        .control-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+            gap: 12px;
+        }
+        .slider-row {
+            display: flex;
+            flex-direction: column;
+            gap: 4px;
+            font-size: 0.83rem;
+        }
+        .slider-label {
+            display: flex;
+            justify-content: space-between;
+            color: var(--muted);
+        }
+        .slider-label strong { color: var(--text); }
+        input[type="range"] {
+            width: 100%;
+            accent-color: var(--cyan);
+        }
+        .presets-row {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 8px;
+        }
+        .settings-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+            gap: 10px;
+            align-items: end;
+        }
+        .field {
+            display: flex;
+            flex-direction: column;
+            gap: 4px;
+            font-size: 0.78rem;
+            color: var(--muted);
+        }
+        .field input, .field select {
+            background: #0c1220;
+            color: var(--text);
+            border: 1px solid var(--border);
+            border-radius: 6px;
+            padding: 7px 9px;
+            font-size: 0.84rem;
+        }
+    </style>
+</head>
+<body>
+    <header>
+        <h1>TRESIGALLO CHRISTMAS SOUNDSCAPE CONTROLLER</h1>
+        <div class="status-row">
+            <span id="wsStatus" class="pill err">WS: Connecting…</span>
+            <span id="gpStatus" class="pill">Gamepad: None</span>
+            <button id="audioPreviewBtn" class="btn gold">Enable 3D Audio Preview</button>
+            <a class="btn" href="/preview" target="_blank">4-Projector Preview</a>
+        </div>
+    </header>
+
+    <main class="layout">
+        <!-- Left column: 360 Octagonal Room Radar -->
+        <section class="panel radar-wrap">
+            <h2>360° Room Radar (Pick &amp; Move Objects)</h2>
+            <canvas id="radarCanvas" width="430" height="430"></canvas>
+            <div class="hint">
+                <strong>Touch / Mouse:</strong> Drag any glowing sound object around the 8 walls (`W1`–`W8`) and floor.<br />
+                <strong>Gamepad:</strong> Left Stick = Aim Reticle • <strong>A/Cross</strong> = Pick / Release • <strong>X</strong> = Cycle • <strong>Y</strong> = Mute • <strong>R-Stick</strong> = Gain.<br />
+                <strong>Keyboard Test:</strong> Arrow keys move reticle • <strong>Space</strong> picks/releases • <strong>Tab</strong> cycles object.
+            </div>
+        </section>
+
+        <!-- Right column: Sound Objects, Selected Controls, Presets, OSC -->
+        <section class="stack">
+            <div class="panel">
+                <h2>Selected Sound Object Controls</h2>
+                <div id="selectedTitle" style="font-weight:700; margin-bottom:10px; color:var(--gold);">
+                    Select or grab an object
+                </div>
+                <div class="control-grid">
+                    <label class="slider-row">
+                        <span class="slider-label">Elevation (Floor ↔ Sky) <strong id="selElVal">0°</strong></span>
+                        <input id="selElSlider" type="range" min="-65" max="55" step="1" value="0" />
+                    </label>
+                    <label class="slider-row">
+                        <span class="slider-label">Gain (dB) <strong id="selGainVal">0.0 dB</strong></span>
+                        <input id="selGainSlider" type="range" min="-48" max="6" step="0.5" value="0" />
+                    </label>
+                    <label class="slider-row">
+                        <span class="slider-label">Orbit Speed (°/s) <strong id="selSpeedVal">12°/s</strong></span>
+                        <input id="selSpeedSlider" type="range" min="-45" max="45" step="1" value="12" />
+                    </label>
+                </div>
+                <div style="display:flex; flex-wrap:wrap; gap:8px; margin-top:10px;">
+                    <button id="selMuteBtn" class="btn">Mute</button>
+                    <button id="selSoloBtn" class="btn">Solo</button>
+                    <button id="selOrbitBtn" class="btn">Auto-Orbit</button>
+                </div>
+            </div>
+
+            <div class="panel">
+                <h2>Christmas Sound Objects (Ch 1–6)</h2>
+                <div id="objectsGrid" class="obj-grid"></div>
+            </div>
+
+            <div class="panel">
+                <h2>Scene Presets &amp; Atmosphere</h2>
+                <div id="presetsRow" class="presets-row" style="margin-bottom:12px;"></div>
+                <div class="control-grid">
+                    <label class="slider-row">
+                        <span class="slider-label">Snow Intensity <strong id="snowVal">78%</strong></span>
+                        <input id="snowSlider" type="range" min="0" max="1" step="0.02" value="0.78" />
+                    </label>
+                    <label class="slider-row">
+                        <span class="slider-label">Aurora Intensity <strong id="auroraVal">72%</strong></span>
+                        <input id="auroraSlider" type="range" min="0" max="1" step="0.02" value="0.72" />
+                    </label>
+                </div>
+                <div style="margin-top:10px; display:flex; gap:10px; flex-wrap:wrap;">
+                    <button id="blackoutBtn" class="btn danger">Blackout Projectors</button>
+                </div>
+            </div>
+
+            <div class="panel">
+                <h2>Room Alignment &amp; Plogue Bidule OSC</h2>
+                <div class="control-grid" style="margin-bottom:10px;">
+                    <label class="slider-row">
+                        <span class="slider-label">Room Yaw Offset <strong id="yawVal">0°</strong></span>
+                        <input id="yawSlider" type="range" min="-180" max="180" step="1" value="0" />
+                    </label>
+                    <div class="field">
+                        <span>Azimuth Direction</span>
+                        <select id="azDirSelect">
+                            <option value="standard_iem">Standard IEM (+Az = Left)</option>
+                            <option value="inverted">Inverted (+Az = Right)</option>
+                        </select>
+                    </div>
+                </div>
+                <div class="settings-grid">
+                    <label class="field">
+                        <span>Bidule OSC IP</span>
+                        <input id="oscIpInput" type="text" value="127.0.0.1" />
+                    </label>
+                    <label class="field">
+                        <span>OSC Port</span>
+                        <input id="oscPortInput" type="number" value="9002" />
+                    </label>
+                    <label class="field">
+                        <span>OSC Address Format</span>
+                        <select id="oscFmtSelect">
+                            <option value="iem_flat">IEM Flat (/MultiEncoder/azimuth0)</option>
+                            <option value="slash_indexed">Slash (/MultiEncoder/1/azimuth)</option>
+                            <option value="both">Both Formats</option>
+                        </select>
+                    </label>
+                    <button id="applyOscBtn" class="btn">Apply OSC Settings</button>
+                </div>
+            </div>
+        </section>
+    </main>
+
+    <!-- Full-width Live Corner Calibration Panel -->
+    <section class="panel" style="max-width:1360px; margin:14px auto 0 auto;">
+        <h2>Live Corner Calibration (Tweaks Sync Instantly to All Projectors)</h2>
+        <div style="display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:10px; margin-bottom:12px;">
+            <div id="calProjTabs" style="display:flex; gap:8px; flex-wrap:wrap;">
+                <button class="btn active" data-proj="1e2">1e2</button>
+                <button class="btn" data-proj="3e4">3e4</button>
+                <button class="btn" data-proj="5e6">5e6</button>
+                <button class="btn" data-proj="7e8">7e8</button>
+            </div>
+            <div style="display:flex; gap:10px; align-items:center; flex-wrap:wrap;">
+                <label style="display:inline-flex; align-items:center; gap:6px; font-size:0.84rem; color:var(--muted); cursor:pointer;">
+                    <input id="calLinkSeam" type="checkbox" checked />
+                    Link Center Seam (L1=R0, L2=R3)
+                </label>
+                <button id="calWireBtn" class="btn">Show Wireframe on Projectors</button>
+                <button id="calResetBtn" class="btn">Reset Projector</button>
+            </div>
+        </div>
+
+        <div style="display:grid; grid-template-columns:minmax(300px, 720px) minmax(240px, 1fr); gap:14px; align-items:start;">
+            <div>
+                <canvas id="calCanvas" width="960" height="540" style="width:100%; aspect-ratio:16/9; background:#05070d; border:1px solid #2b426b; border-radius:10px; touch-action:none; cursor:crosshair; display:block;"></canvas>
+                <div class="hint" style="margin-top:6px; text-align:left;">
+                    <span style="color:#48cae4;">■ Left Wall (L0–L3)</span> &nbsp;|&nbsp;
+                    <span style="color:#ffd166;">■ Right Wall (R0–R3)</span> &nbsp;|&nbsp;
+                    <span style="color:#ff66cc;">■ Floor Center (CF)</span> &nbsp;—&nbsp;
+                    Drag handles directly or fine-tune exact pixel coordinates on the right.
+                </div>
+            </div>
+
+            <div class="stack">
+                <div style="background:var(--panel-alt); border:1px solid var(--border); border-radius:10px; padding:12px;">
+                    <div id="calCornerLabel" style="font-weight:700; color:var(--gold); margin-bottom:10px;">
+                        Projector 1e2 — Click or drag a corner
+                    </div>
+                    <div class="settings-grid" style="margin-bottom:10px;">
+                        <label class="field">
+                            <span>X (0–1920 px)</span>
+                            <input id="calXInput" type="number" min="-200" max="2120" step="1" />
+                        </label>
+                        <label class="field">
+                            <span>Y (0–1080 px)</span>
+                            <input id="calYInput" type="number" min="-200" max="1280" step="1" />
+                        </label>
+                    </div>
+                    <div style="display:flex; flex-wrap:wrap; gap:6px; margin-bottom:8px;">
+                        <button class="mini-btn" data-nudge="-10,0">X −10</button>
+                        <button class="mini-btn" data-nudge="-1,0">X −1</button>
+                        <button class="mini-btn" data-nudge="1,0">X +1</button>
+                        <button class="mini-btn" data-nudge="10,0">X +10</button>
+                    </div>
+                    <div style="display:flex; flex-wrap:wrap; gap:6px;">
+                        <button class="mini-btn" data-nudge="0,-10">Y −10</button>
+                        <button class="mini-btn" data-nudge="0,-1">Y −1</button>
+                        <button class="mini-btn" data-nudge="0,1">Y +1</button>
+                        <button class="mini-btn" data-nudge="0,10">Y +10</button>
+                    </div>
+                </div>
+
+                <div style="background:var(--panel-alt); border:1px solid var(--border); border-radius:10px; padding:12px;">
+                    <div style="font-size:0.82rem; color:var(--muted); margin-bottom:8px;">
+                        Active source: <strong id="calSourceFile" style="color:var(--text);">—</strong>
+                    </div>
+                    <div class="settings-grid">
+                        <label class="field">
+                            <span>Save As Filename</span>
+                            <input id="calSaveName" type="text" value="calibration_tuned.json" />
+                        </label>
+                        <button id="calSaveBtn" class="btn gold">Save to New JSON</button>
+                    </div>
+                    <div id="calSaveStatus" style="margin-top:8px; font-size:0.8rem; color:var(--muted);"></div>
+                </div>
+            </div>
+        </div>
+    </section>
+
+    <script type="module" src="/controller.js"></script>
+</body>
+</html>

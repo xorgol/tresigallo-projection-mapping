@@ -1,0 +1,156 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Tresigallo 3D Project</title>
+    <!-- Use Adriano Farina's styles -->
+    <link rel="stylesheet" type="text/css" href="https://adrianofarina.it/shome.css" media="all" />
+    <!-- Include model-viewer -->
+    <script type="module" src="https://ajax.googleapis.com/ajax/libs/model-viewer/4.0.0/model-viewer.min.js"></script>
+    <style>
+        /* Make the 3D viewer look good within the article layout */
+        model-viewer {
+            width: 100%;
+            height: 500px;
+            background-color: #eee;
+            border: 1px solid #999;
+            margin: 2em 0;
+        }
+        
+        #ar-button {
+            position: absolute;
+            bottom: 16px;
+            right: 16px;
+            background-color: #346;
+            color: white;
+            border: none;
+            padding: 8px 16px;
+            border-radius: 4px;
+            cursor: pointer;
+            font-family: sans-serif;
+        }
+    </style>
+</head>
+<body>
+    <main>
+        <article>
+            <div id="title">
+                <h1>Tresigallo 3D Project</h1>
+            </div>
+
+            <div class="intro">
+                <p>
+                    This project showcases an interactive 3D model of Tresigallo. 
+                    Below, you can interact with the 3D data directly in your browser, or view it in Augmented Reality on compatible devices.
+                </p>
+            </div>
+
+            
+            <nav id="contents" style="background-color: #f9f9f9; padding: 15px; border: 1px solid #ddd; border-radius: 5px; margin-bottom: 2em;">
+                <h2 style="margin-top: 0; font-size: 1.2em;">Table of Contents</h2>
+                <ul style="list-style-type: none; padding-left: 0; line-height: 1.6;">
+                    <li><a href="#3d-viewer">Interactive 3D Viewer</a></li>
+                    <li><a href="#architecture">Projection Mapping System Architecture</a>
+                        <ul style="list-style-type: none; padding-left: 20px;">
+                            <li><a href="#calibration">1. Calibration and Rendering</a></li>
+                            <li><a href="#playback">2. The Playback Engine</a></li>
+                            <li><a href="#web-ui">3. Remote Control Web UI</a></li>
+                            <li><a href="#initialization">4. Initialization</a></li>
+                            <li><a href="#audio">5. Spatial Audio Pipeline (Ambisonics)</a></li>
+                        </ul>
+                    </li>
+                    <li><a href="#misc">Miscellaneous Utility Scripts</a></li>
+                </ul>
+            </nav>
+
+            <h2 id="3d-viewer">Interactive 3D Viewer</h2>
+            <!-- 3D Model from e-muse.it -->
+            <model-viewer
+                src="https://e-muse.it/tresigallo/pavimento-e-tresigallo.glb"
+                ar
+                ar-modes="webxr scene-viewer quick-look"
+                camera-controls
+                camera-orbit="0deg 85deg 90%"
+                scale="1 1 1"
+                rotation="0 90 0"
+                poster="https://e-muse.it/tresigallo/opera.webp"
+                shadow-intensity="1"
+            >
+                <button slot="ar-button" id="ar-button">View in your space</button>
+            </model-viewer>
+
+            <p>
+                The model above utilizes data sourced from <a href="https://e-muse.it/tresigallo">E-MUSE Tresigallo</a>. You can use your mouse or touch screen to rotate, pan, and zoom into the 3D space.
+            </p>
+            
+            <hr style="margin: 3em 0; border: 0; border-top: 1px solid #ccc;">
+
+            <h2 id="architecture">Projection Mapping System Architecture</h2>
+            <p>
+                The system is designed to power an immersive 8-wall environment using <strong>4 physical projectors</strong>. It takes 360-degree equirectangular videos (or standard video feeds), applies custom perspective warping (keystone correction) so they perfectly map onto the physical walls of the room, and handles perfectly synchronized playback of both the 4 video streams and spatialized Ambisonic audio.
+            </p>
+            <p>
+                The system is highly resilient against common hardware quirks (like macOS shuffling the display order of projectors upon reboot) and can be controlled remotely via a custom web interface.
+            </p>
+
+            <h3 id="calibration">1. Calibration and Rendering (<code>projection_mapper.py</code>)</h3>
+            <p>
+                This script (and its scene-specific variants like <code>_chitarra.py</code>, <code>_dialetto.py</code>, <code>_quadri.py</code>, <code>_with_floor.py</code>) handles the offline heavy lifting: translating raw 360° video into projector-ready files.
+            </p>
+            <ul>
+                <li><strong>View Extraction:</strong> It reads the 360-degree equirectangular source video and extracts flat, perspective views corresponding to the 4 projector positions. Since each of the 4 projectors covers two adjacent walls of the octagonal room (e.g., walls 1 &amp; 2, 3 &amp; 4), the script splits the field of view accordingly.</li>
+                <li><strong>Calibration GUI:</strong> The script includes an interactive calibration tool using OpenCV. When run in calibration mode, it presents a test image. The user clicks the 4 corners for the left wall and the 4 corners for the right wall for each projector.</li>
+                <li><strong>Perspective Warping:</strong> Based on those clicks, it generates a homography matrix (<code>cv2.getPerspectiveTransform</code>) and saves it to <code>mapping.json</code> (or <code>mapping_floor.json</code>). It then applies <code>cv2.warpPerspective</code> frame-by-frame to physically distort the video so that when it hits the walls at an angle, it looks perfectly straight to the viewer.</li>
+                <li><strong>Export:</strong> It outputs four synchronized 1920x1080 MP4 files for each scene (e.g., <code>output_proj_1e2.mp4</code>, <code>output_proj_3e4.mp4</code>, etc.).</li>
+            </ul>
+
+            <h3 id="playback">2. The Playback Engine (<code>master_player.py</code>)</h3>
+            <p>
+                This is the "brain" of the live installation. It handles the complex task of keeping 4 separate media players and an external audio engine in perfect sync.
+            </p>
+            <ul>
+                <li><strong>Screen Layout Resilience:</strong> macOS notoriously scrambles identical displays when the Mac Studio reboots. <code>master_player.py</code> solves this by integrating with the <code>displayplacer</code> CLI and a Swift helper script (<code>get_screens.swift</code>). It reads the persistent Hardware UUIDs of the 4 projectors, checks their X/Y coordinates in the virtual workspace, and automatically maps the 4 video outputs to the correct physical projectors.</li>
+                <li><strong>Synchronized Video (<code>mpv</code> IPC):</strong> It spins up 4 invisible, borderless, fullscreen instances of the <code>mpv</code> media player. Instead of controlling them via a keyboard, it communicates with them via Unix IPC sockets (<code>/tmp/mpv_master_socket_X</code>). When a scene is loaded, the script pre-loads the video files into all 4 players in a paused state, waits for them to buffer, and fires a synchronized "Play" command to all 4 sockets simultaneously to ensure frame-accurate sync.</li>
+                <li><strong>Audio Synchronization:</strong> Video playback in <code>mpv</code> is completely muted (<code>--no-audio</code>). Instead, the script hands off audio responsibilities to an external sound engine by sending precise Open Sound Control (OSC) timing messages over UDP.</li>
+            </ul>
+
+            <h3 id="web-ui">3. Remote Control Web UI</h3>
+            <p>
+                Built directly into <code>master_player.py</code> is a lightweight Python <code>HTTPServer</code>.
+            </p>
+            <ul>
+                <li>When the installation boots, it exposes a Web UI on port <code>8080</code>.</li>
+                <li>This mobile-friendly interface allows a gallery attendant or operator to connect via an iPad or phone to select scenes (Duomo, Chitarra, Moto, Campanini, Dialetto, Quadri, etc.), see the running duration, pause/resume, restart the current video, or trigger a complete projector blackout.</li>
+            </ul>
+
+            <h3 id="initialization">4. Initialization (<code>startup.command</code>)</h3>
+            <p>
+                This bash script is designed to make booting the installation foolproof.
+            </p>
+            <ul>
+                <li>It ensures the required environment variables (like Homebrew paths for <code>displayplacer</code>) are loaded when double-clicked from the Finder.</li>
+                <li>It forces macOS to apply a hardcoded display layout topology using a massive <code>displayplacer</code> string. This guarantees the virtual display arrangement is perfectly reset before the Python scripts attempt to launch the fullscreen <code>mpv</code> windows.</li>
+            </ul>
+
+            <h3 id="audio">5. Spatial Audio Pipeline (Ambisonics)</h3>
+            <p>
+                The visual immersion is paired with a highly immersive <strong>3D spatial audio</strong> system, relying on Ambisonics to reproduce sound fields realistically within the room.
+            </p>
+            <ul>
+                <li><strong>3rd Order Ambisonics (AmbiX):</strong> The master audio tracks for the scenes (e.g., <code>chitarra_ambix_3o.wav</code>, <code>dialetto_ambix.wav</code>) are produced in up to 3rd Order Ambisonics. This is a 16-channel audio format capable of representing a full 360-degree, spherical sound field with high spatial resolution, allowing the audience to precisely localize sounds corresponding to the projected visuals.</li>
+                <li><strong>Plogue Bidule Decoding:</strong> The 16-channel AmbiX audio is routed directly into <strong>Plogue Bidule</strong>, a modular audio environment. Bidule takes the Ambisonic tracks and decodes them specifically for the physical speaker array installed in the room.</li>
+                <li><strong>OSC Synchronization:</strong> To keep this heavy audio processing perfectly locked with the 4 video streams, <code>master_player.py</code> acts as the conductor. It sends Open Sound Control (OSC) messages (like <code>/File_Player_chitarra/Play</code>) over UDP (<code>127.0.0.1:8000</code>) to Bidule. When a scene is changed, paused, or restarted from the Web UI, the Python script instantly fires OSC packets to Bidule to seek the <code>audiofile</code> and toggle playback seamlessly.</li>
+            </ul>
+
+            <h3 id="misc">Miscellaneous Utility Scripts</h3>
+            <ul>
+                <li><strong><code>generate_equirectangular_mask.py</code> / <code>generate_equi_mask.py</code>:</strong> Used to generate alpha masks (<code>equirectangular_mask.png</code>) to selectively block out parts of the 360 projection (likely the floor, ceiling, or dead zones).</li>
+                <li><strong><code>fix_colleague_video.py</code>:</strong> A utility script used to patch, re-encode, or manipulate specific video files (like <code>colleague_video.mp4</code>) to prepare them for the mapping pipeline.</li>
+                <li><strong><code>osc_monitor.py</code> / <code>test_osc.py</code>:</strong> Debugging scripts used to listen to or send raw OSC packets while setting up the Plogue Bidule integration.</li>
+            </ul>
+
+        </article>
+    </main>
+</body>
+</html>

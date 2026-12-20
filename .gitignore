@@ -1,0 +1,21 @@
+# Media & generated audio/video assets
+*.mp4
+*.mov
+*.mkv
+*.webm
+*.wav
+*.pk
+*.raw
+*.blend
+*.blend1
+*.png
+christmas_event/audio/*.wav
+!christmas_event/audio/.gitkeep
+
+# Python / macOS
+__pycache__/
+*.py[cod]
+venv/
+.venv/
+.DS_Store
+._*

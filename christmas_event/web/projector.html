@@ -1,0 +1,118 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Tresigallo Christmas Projector</title>
+    <style>
+        html, body {
+            margin: 0;
+            padding: 0;
+            width: 100%;
+            height: 100%;
+            overflow: hidden;
+            background: #000;
+            cursor: none;
+        }
+        canvas {
+            display: block;
+            width: 100vw;
+            height: 100vh;
+            background: #000;
+        }
+        #hud {
+            position: fixed;
+            top: 14px;
+            left: 14px;
+            padding: 6px 12px;
+            background: rgba(8, 12, 24, 0.72);
+            color: #9ed8ff;
+            border: 1px solid rgba(120, 180, 255, 0.35);
+            border-radius: 6px;
+            font-family: -apple-system, BlinkMacSystemFont, sans-serif;
+            font-size: 13px;
+            pointer-events: none;
+            opacity: 0;
+            transition: opacity 0.3s ease;
+        }
+        #hud.visible {
+            opacity: 1;
+        }
+    </style>
+</head>
+<body>
+    <canvas id="projCanvas" width="1920" height="1080"></canvas>
+    <div id="hud"></div>
+
+    <script type="module">
+        import { PROJECTOR_IDS, ProjectorRenderer, ProjectorStateClient } from "/shared_projection.js";
+
+        const pathParts = window.location.pathname.split("/").filter(Boolean);
+        const requestedId = pathParts[pathParts.length - 1] || "1e2";
+        const projectorId = PROJECTOR_IDS.includes(requestedId) ? requestedId : "1e2";
+        document.title = `Tresigallo Projector ${projectorId.toUpperCase()}`;
+
+        const canvas = document.getElementById("projCanvas");
+        const hud = document.getElementById("hud");
+
+        let renderer = null;
+        let client = null;
+        let showHud = false;
+
+        function updateHud(text) {
+            hud.textContent = text;
+            hud.classList.toggle("visible", showHud);
+        }
+
+        async function init() {
+            const calResp = await fetch("/api/calibration");
+            const calibration = await calResp.json();
+
+            renderer = new ProjectorRenderer(canvas, projectorId, calibration);
+            client = new ProjectorStateClient(
+                null,
+                (connected) => {
+                    if (showHud) {
+                        updateHud(`Projector ${projectorId.toUpperCase()} | WS: ${connected ? "LIVE" : "RECONNECTING"} | [H] Wireframe [F] Fullscreen`);
+                    }
+                },
+                (newCal) => {
+                    if (renderer) {
+                        renderer.updateCalibration(newCal);
+                    }
+                }
+            );
+            await client.start();
+
+            const startMs = performance.now();
+            function frame(nowMs) {
+                if (client.latestState) {
+                    renderer.render((nowMs - startMs) * 0.001, client.latestState, client.trailHistory);
+                }
+                requestAnimationFrame(frame);
+            }
+            requestAnimationFrame(frame);
+        }
+
+        window.addEventListener("keydown", (e) => {
+            const key = e.key.toLowerCase();
+            if (key === "h" && renderer) {
+                showHud = !showHud;
+                renderer.setWireframeVisible(showHud);
+                updateHud(`Projector ${projectorId.toUpperCase()} | Wireframe: ${showHud ? "ON" : "OFF"} | [F] Fullscreen`);
+            } else if (key === "f") {
+                if (!document.fullscreenElement) {
+                    document.documentElement.requestFullscreen().catch(() => {});
+                } else {
+                    document.exitFullscreen().catch(() => {});
+                }
+            }
+        });
+
+        init().catch((err) => {
+            showHud = true;
+            updateHud(`Initialization error: ${err.message}`);
+        });
+    </script>
+</body>
+</html>

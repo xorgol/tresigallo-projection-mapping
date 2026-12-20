@@ -1,0 +1,260 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Tresigallo Christmas 4-Projector Preview</title>
+    <style>
+        * { box-sizing: border-box; }
+        body {
+            margin: 0;
+            padding: 16px;
+            background: #070910;
+            color: #e6eef8;
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+        }
+        header {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            justify-content: space-between;
+            gap: 12px;
+            margin-bottom: 14px;
+            padding: 10px 14px;
+            background: #101624;
+            border: 1px solid #22304d;
+            border-radius: 10px;
+        }
+        h1 {
+            margin: 0;
+            font-size: 1.15rem;
+            letter-spacing: 0.04em;
+            color: #ffd166;
+        }
+        .toolbar {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            gap: 10px;
+        }
+        .badge {
+            padding: 5px 10px;
+            border-radius: 999px;
+            font-size: 0.8rem;
+            background: #182238;
+            border: 1px solid #2d3e63;
+        }
+        .badge.live { color: #6ef3c5; border-color: #2c7a62; }
+        .badge.offline { color: #ff7b7b; border-color: #7a2c2c; }
+        button, a.btn {
+            background: #1c2d4a;
+            color: #e6eef8;
+            border: 1px solid #35507d;
+            border-radius: 7px;
+            padding: 7px 12px;
+            font-size: 0.85rem;
+            cursor: pointer;
+            text-decoration: none;
+        }
+        button:hover, a.btn:hover { background: #263d63; }
+        .grid {
+            display: grid;
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            gap: 12px;
+        }
+        @media (max-width: 900px) {
+            .grid { grid-template-columns: 1fr; }
+        }
+        .card {
+            background: #000;
+            border: 1px solid #24324d;
+            border-radius: 10px;
+            overflow: hidden;
+            position: relative;
+        }
+        .card-header {
+            position: absolute;
+            top: 8px;
+            left: 10px;
+            z-index: 2;
+            padding: 4px 9px;
+            border-radius: 6px;
+            background: rgba(8, 12, 24, 0.72);
+            color: #9ec5ff;
+            font-size: 0.78rem;
+            font-weight: 600;
+            pointer-events: none;
+        }
+        canvas {
+            display: block;
+            width: 100%;
+            aspect-ratio: 16 / 9;
+            background: #000;
+        }
+    </style>
+</head>
+<body>
+    <header>
+        <div>
+            <h1>TRESIGALLO CHRISTMAS — 4-PROJECTOR LIVE PREVIEW</h1>
+        </div>
+        <div class="toolbar">
+            <span id="wsBadge" class="badge offline">WS: Connecting…</span>
+            <span id="gpBadge" class="badge">Gamepad: None</span>
+            <button id="wireBtn">Toggle Wireframe</button>
+            <a class="btn" href="/controller" target="_blank">Open Controller UI</a>
+        </div>
+    </header>
+
+    <div class="grid">
+        <div class="card">
+            <div class="card-header">PROJECTOR 1e2 (Walls 1 &amp; 2)</div>
+            <canvas id="canvas-1e2" width="960" height="540"></canvas>
+        </div>
+        <div class="card">
+            <div class="card-header">PROJECTOR 3e4 (Walls 3 &amp; 4)</div>
+            <canvas id="canvas-3e4" width="960" height="540"></canvas>
+        </div>
+        <div class="card">
+            <div class="card-header">PROJECTOR 5e6 (Walls 5 &amp; 6)</div>
+            <canvas id="canvas-5e6" width="960" height="540"></canvas>
+        </div>
+        <div class="card">
+            <div class="card-header">PROJECTOR 7e8 (Walls 7 &amp; 8)</div>
+            <canvas id="canvas-7e8" width="960" height="540"></canvas>
+        </div>
+    </div>
+
+    <script type="module">
+        import { PROJECTOR_IDS, ProjectorRenderer, ProjectorStateClient } from "/shared_projection.js";
+
+        const wsBadge = document.getElementById("wsBadge");
+        const gpBadge = document.getElementById("gpBadge");
+        const wireBtn = document.getElementById("wireBtn");
+
+        const renderers = [];
+        let wireframeOn = false;
+        let client = null;
+
+        // Gamepad state tracking so an operator can also drive directly from /preview
+        let cursorAz = 0;
+        let cursorEl = 10;
+        let prevButtons = {};
+        let activeObjectIdx = 0;
+
+        function pollGamepad(dt) {
+            const pads = navigator.getGamepads ? navigator.getGamepads() : [];
+            const gp = pads.find((p) => p && p.connected);
+            if (!gp || !client || !client.latestState) {
+                gpBadge.textContent = "Gamepad: None";
+                return;
+            }
+            gpBadge.textContent = `Gamepad: ${gp.id.slice(0, 26)}`;
+
+            const deadzone = 0.16;
+            const axX = Math.abs(gp.axes[0] || 0) > deadzone ? gp.axes[0] : 0;
+            const axY = Math.abs(gp.axes[1] || 0) > deadzone ? gp.axes[1] : 0;
+            if (axX !== 0 || axY !== 0) {
+                cursorAz = ((cursorAz - axX * 110 * dt + 180) % 360 + 360) % 360 - 180;
+                cursorEl = Math.max(-65, Math.min(55, cursorEl - axY * 75 * dt));
+                client.sendCommand({
+                    action: "set_cursor",
+                    visible: true,
+                    azimuth: cursorAz,
+                    elevation: cursorEl,
+                    source: "gamepad",
+                });
+            }
+
+            const btn = (idx) => Boolean(gp.buttons[idx] && gp.buttons[idx].pressed);
+            const pressedOnce = (idx) => {
+                const now = btn(idx);
+                const was = Boolean(prevButtons[idx]);
+                prevButtons[idx] = now;
+                return now && !was;
+            };
+
+            if (pressedOnce(0)) {
+                const grabbed = client.latestState.cursor?.grabbed_id;
+                client.sendCommand({ action: grabbed ? "release_object" : "grab_nearest" });
+            }
+            if (pressedOnce(1)) {
+                client.sendCommand({ action: "release_object" });
+            }
+            if (pressedOnce(2)) {
+                const objs = client.latestState.objects || [];
+                if (objs.length > 0) {
+                    activeObjectIdx = (activeObjectIdx + 1) % objs.length;
+                    client.sendCommand({ action: "grab_object", id: objs[activeObjectIdx].id });
+                }
+            }
+            if (pressedOnce(3)) {
+                const targetId = client.latestState.cursor?.grabbed_id
+                    || (client.latestState.objects[activeObjectIdx]?.id);
+                const obj = client.latestState.objects.find((o) => o.id === targetId);
+                if (obj) {
+                    client.sendCommand({ action: "update_object", id: obj.id, muted: !obj.muted });
+                }
+            }
+        }
+
+        async function init() {
+            const calResp = await fetch("/api/calibration");
+            const calibration = await calResp.json();
+
+            for (const pid of PROJECTOR_IDS) {
+                const canvas = document.getElementById(`canvas-${pid}`);
+                renderers.push(new ProjectorRenderer(canvas, pid, calibration));
+            }
+
+            client = new ProjectorStateClient(
+                (state) => {
+                    if (state.cursor && !state.cursor.visible) {
+                        return;
+                    }
+                    if (state.cursor && state.cursor.source !== "gamepad") {
+                        cursorAz = state.cursor.azimuth;
+                        cursorEl = state.cursor.elevation;
+                    }
+                },
+                (connected) => {
+                    wsBadge.textContent = connected ? "WS: LIVE" : "WS: Reconnecting…";
+                    wsBadge.className = `badge ${connected ? "live" : "offline"}`;
+                },
+                (newCal) => {
+                    for (const r of renderers) {
+                        r.updateCalibration(newCal);
+                    }
+                }
+            );
+            await client.start();
+
+            wireBtn.addEventListener("click", () => {
+                wireframeOn = !wireframeOn;
+                for (const r of renderers) {
+                    r.setWireframeVisible(wireframeOn);
+                }
+            });
+
+            let lastMs = performance.now();
+            const startMs = lastMs;
+            function loop(nowMs) {
+                const dt = Math.min(0.05, (nowMs - lastMs) * 0.001);
+                lastMs = nowMs;
+                pollGamepad(dt);
+
+                if (client.latestState) {
+                    const t = (nowMs - startMs) * 0.001;
+                    for (const r of renderers) {
+                        r.render(t, client.latestState, client.trailHistory);
+                    }
+                }
+                requestAnimationFrame(loop);
+            }
+            requestAnimationFrame(loop);
+        }
+
+        init();
+    </script>
+</body>
+</html>
