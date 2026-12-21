@@ -9,6 +9,7 @@
 *.blend
 *.blend1
 *.png
+!docs/screenshots/*.png
 *.bidule
 *.rar
 *.zip

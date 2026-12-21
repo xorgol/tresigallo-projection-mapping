@@ -2,6 +2,20 @@
 
 Projection mapping, synchronized multi-projector playback, and real-time interactive spatial-audio visuals for the 8-wall Tresigallo installation (4 dual-wall projectors + Ambisonics via Plogue Bidule / IEM MultiEncoder).
 
+## Screenshots
+
+### 4-Projector Calibrated Live Preview (Christmas Winter Eve)
+![4-Projector Calibrated Live Preview — Christmas Winter Eve](docs/screenshots/preview_christmas.png)
+
+### Live Theme Switching & Calibration Wireframe Overlay (Cosmic Nebula)
+![Live Theme Switching and Wireframe Overlay — Cosmic Nebula](docs/screenshots/preview_cosmic_wireframe.png)
+
+### Controller: 360° Ambisonics Video, Bidule AllRADecoder & Room Radar
+![Controller — 360° Ambisonics Video, Bidule AllRADecoder, and Room Radar](docs/screenshots/controller_video_radar.png)
+
+### Controller: Soundbeds, Graphical Themes & Live Corner Calibration
+![Controller — Soundbeds, Graphical Themes, and Live Corner Calibration](docs/screenshots/controller_themes_calibration.png)
+
 ## Repository Layout
 
 ```text
